@@ -148,6 +148,11 @@ def still_there(w: Window) -> bool:
     return bool(_shown(w.hwnd) and _pid(w.hwnd) == w.pid)
 
 
+def enabled(w: Window) -> bool:
+    """False while a window of its own, such as "Save?", must be answered first."""
+    return bool(user32.IsWindowEnabled(wintypes.HWND(w.hwnd)))
+
+
 def is_front(w: Window) -> bool:
     return _Foreground() == w.hwnd
 

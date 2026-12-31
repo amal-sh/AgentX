@@ -17,7 +17,7 @@ from agentx import windows
 from agentx.windows import Window
 
 from .model import Stopped
-from .steps import Item, Step, View, most_useful, newest_first, replaces, without_doubles
+from .steps import Item, Step, View, most_useful, newest_first, replaces, slider_number, without_doubles
 
 MOST_ITEMS, MOST_TEXT = 80, 1200
 COMMAND_SECONDS = 60
@@ -28,7 +28,9 @@ _TEXT, _DOCUMENT = 50020, 50030
 _NAME, _TYPE, _BOX, _ENABLED, _PASSWORD, _OFFSCREEN, _FOCUS = 30005, 30003, 30001, 30010, 30019, 30022, 30008
 _VALUE_IS, _READONLY, _TOGGLE_IS, _SELECTED = 30045, 30046, 30086, 30079
 _HAS_TOGGLE, _HAS_SELECT, _HAS_VALUE = 30041, 30036, 30043
+_HAS_RANGE, _RANGE_IS, _RANGE_FIXED, _LEAST, _MOST = 30033, 30047, 30048, 30049, 30050  # of a slider
 _INVOKE, _SELECT, _EXPAND, _TOGGLE, _SCROLL_TO = (10000, "Invoke"), (10010, "SelectionItem"), (10005, "ExpandCollapse"), (10015, "Toggle"), (10017, "ScrollItem")
+_RANGE = (10003, "RangeValue")
 _BROWSERS = re.compile(r"chrome|edge|firefox|brave|opera|vivaldi", re.I)
 PAGE_SECONDS = 8  # how long an empty web page may take to appear
 _SCROLL_BAR = re.compile(r"(?:Line|Page|Column) (?:up|down|left|right)")
@@ -97,7 +99,7 @@ class Desktop:
         self._ui = comtypes.client.CreateObject(api.CUIAutomation8, interface=api.IUIAutomation2)
         self._ui.AutoSetFocus = 0
         self._ask = self._ui.CreateCacheRequest()  # everything about every part in one question: much quicker
-        for p in (_NAME, _TYPE, _BOX, _ENABLED, _PASSWORD, _OFFSCREEN, _VALUE_IS, _READONLY, _TOGGLE_IS, _SELECTED, _HAS_TOGGLE, _HAS_SELECT, _HAS_VALUE):
+        for p in (_NAME, _TYPE, _BOX, _ENABLED, _PASSWORD, _OFFSCREEN, _VALUE_IS, _READONLY, _TOGGLE_IS, _SELECTED, _HAS_TOGGLE, _HAS_SELECT, _HAS_VALUE, _HAS_RANGE, _RANGE_IS, _RANGE_FIXED, _LEAST, _MOST):
             self._ask.AddProperty(p)
         test = self._ui.CreatePropertyCondition(_TYPE, _TEXT)
         for kind in _KINDS:
@@ -216,6 +218,8 @@ class Desktop:
                     about = " ".join(str(get(_VALUE_IS) or "").split())[:80] if get(_HAS_VALUE) else ""
                     if about == name:
                         about = ""
+                elif kind == "slider":
+                    about = f"{get(_RANGE_IS):.6g} ({get(_LEAST):.6g} to {get(_MOST):.6g})" if get(_HAS_RANGE) and not get(_RANGE_FIXED) else ""
                 elif get(_HAS_TOGGLE):
                     kind, about = "switch", {0: "off", 1: "on"}.get(get(_TOGGLE_IS), "")
                 elif get(_HAS_SELECT) and get(_SELECTED):
@@ -250,7 +254,7 @@ class Desktop:
         if not windows.is_front(w):
             windows.bring_to_front(w)
             if not windows.wait_for(lambda: windows.is_front(w), 1):
-                raise RuntimeError("the window didn't come to the front")
+                raise RuntimeError("the window didn't come to the front" if windows._Foreground() else "the screen saver or the lock screen is on, so nothing can be clicked or typed")
         return w
 
     def _part(self, item: Item):
@@ -337,6 +341,8 @@ class Desktop:
         time.sleep(0.7)
 
     def _do_type(self, step, item):
+        if item.kind == "slider":
+            return self._set(self._part(item), slider_number(step.text))
         w, p = self._to_front(), self._part(item)
         p.SetFocus()
         time.sleep(0.2)
@@ -365,6 +371,18 @@ class Desktop:
         time.sleep(0.4)
         return typed_note(self._value(p))
 
+    def _set(self, p, wanted: float) -> None:
+        found = self._way(p, _RANGE)
+        if not found or found.CurrentIsReadOnly:
+            raise RuntimeError("this slider can't be set")
+        least, most = found.CurrentMinimum, found.CurrentMaximum
+        if not least <= wanted <= most:
+            raise RuntimeError(f"this slider goes from {least:.6g} to {most:.6g}")
+        found.SetValue(wanted)
+        time.sleep(0.7)
+        if abs(found.CurrentValue - wanted) > max((most - least) / 50, found.CurrentSmallChange or 0):
+            raise RuntimeError(f"the slider is at {found.CurrentValue:.6g} now, not at {wanted:.6g}")
+
     @staticmethod
     def _value(p) -> str:
         try:
@@ -387,8 +405,14 @@ class Desktop:
                 raise RuntimeError("no app is open for this yet")
             self._to_front()
         self._no_password()
+        w = self._window
         press_keys(codes)
         time.sleep(1)
+        if sorted(codes) == [18, 115] and windows.still_there(w):  # Alt+F4. The new Notepad doesn't listen to it
+            if windows.enabled(w):  # otherwise it asks something in a window of its own, such as "Save?"
+                windows.ask_to_close(w)
+            if not windows.wait_for(lambda: not windows.still_there(w), 2):
+                raise RuntimeError("the window is still open. It may be asking something first")
 
     def _do_scroll(self, step, item):
         self._to_front()
@@ -440,6 +464,8 @@ class Desktop:
         moved = lambda: (now := self._front()) and (now.hwnd != (front.hwnd if front else 0) or now.title != before.get(now.hwnd))
         name = _plain(Path(target).name if kind == "path" and os.path.isabs(target) else step.text)
         there = lambda: [w for w in windows.open_windows() if name and any(f" {name} " in f" {_plain(n)} " for n in (w.title, *w.names))]
+        if target.startswith("ms-settings:"):  # an open Settings window shows the new page without a new title
+            there = lambda: [w for w in windows.open_windows() if w.title == "Settings"]
         windows.wait_for(lambda: self._stopped() or new() or moved(), 3 if there() else 10)
         time.sleep(1.2)
         opened = new() or ([self._front()] if moved() else []) or there()  # the last: it was open already, behind other windows

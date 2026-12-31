@@ -63,7 +63,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
         note(report.chosen(step, item, view, took) if step else report.not_a_step(said, took))
         fault = ("the answer wasn't one of the possible steps" if not step else
                  f"there is no item {step.target} in the list" if step.do in steps.NEEDS_TARGET and not item else
-                 f"'{item.name}' isn't a box to type in" if step.do == "type" and item.kind != "box" else steps.refusal(step, item))
+                 f"'{item.name}' isn't a box to type in" if step.do == "type" and not steps.takes_text(item) else steps.refusal(step, item))
         if not fault and step.do in ("command", "open", "window") and (step.do, "", step.text) == last:
             fault = f"this was just done: {steps.past(step, None)}. Use its result or do something else"
         if fault:

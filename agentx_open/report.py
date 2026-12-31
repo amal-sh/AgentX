@@ -16,7 +16,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-VERSION = "2026-12-31 f"
+VERSION = "2026-12-31 h"
 MOST = 60  # requests in one report
 LISTS = ("list item", "cell", "tree item")
 ENDS = {"finished": "the model said it is finished", "stuck": "the model said it can't", "declined": "the person said no", "stopped": "stopped", "problem": "PROBLEM", "too long": "too many steps", "cut off": "NOT RECORDED: Agent X was closed or crashed in the middle"}

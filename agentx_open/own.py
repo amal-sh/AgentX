@@ -13,7 +13,7 @@ import json
 import re
 
 from .model import ROOT, Model, from_file
-from .steps import _ONE_KEY, KINDS, NEEDS_TARGET, Item, Step, View, most_useful
+from .steps import _ONE_KEY, KINDS, NEEDS_TARGET, Item, Step, View, most_useful, takes_text
 
 SYSTEM = "You use Windows 11 for the user. Reply with the one next step."
 BASE, ADDON = ROOT / "offline" / "qwen" / "Qwen3.5-0.8B-Q8_0.gguf", ROOT / "offline" / "trained" / "free-first" / "addon.gguf"
@@ -67,7 +67,7 @@ def grammar(view: View) -> str:
     """Only steps that are possible now."""
     one = lambda words: " | ".join(json.dumps(w, ensure_ascii=False) for w in words)
     every = labels(view)
-    boxes = [k for k, i in every.items() if i.kind == "box"]
+    boxes = [k for k, i in every.items() if takes_text(i)]
     others = [_plain(w)[:60] for w in view.others[:MOST_WINDOWS]]
     ways = ['"key " key', '"scroll " ("up" | "down")', '"open " words', '"command " words', '"wait " ("1" | "2" | "5" | "10" | "30")', '("finished" | "stuck") (" " words)?']
     rules = []
@@ -96,7 +96,7 @@ def parse(said: str, view: View) -> Step | None:
     if do in NEEDS_TARGET:
         every, text = labels(view), ""
         if do == "type":  # a name may hold ": " too, so the longest fitting name counts
-            fits = [k for k, i in every.items() if i.kind == "box" and rest.startswith(k + ": ")]
+            fits = [k for k, i in every.items() if takes_text(i) and rest.startswith(k + ": ")]
             if not fits:
                 return None
             rest, text = max(fits, key=len), rest[len(max(fits, key=len)) + 2:]
@@ -120,7 +120,13 @@ class Own(Model):
 
     def choose(self, goal: str, view: View, done: list[str], before: list[str], stopped) -> Step | None:
         body = {"prompt": prompt(goal, view, done, before), "grammar": grammar(view), "temperature": 0, "n_predict": 160, "cache_prompt": True, "stop": ["<|im_end|>"]}
-        return parse(self.wait_for(lambda: self._call("/completion", body, 60)["content"], stopped, 60), view)
+        step = parse(self.wait_for(lambda: self._call("/completion", body, 60)["content"], stopped, 60), view)
+        label, item = next(((k, i) for k, i in labels(view).items() if step and i.number == step.target), ("", None))
+        if not (item and step.do == "press" and item.kind == "slider" and takes_text(item)):
+            return step
+        # Its training had no sliders that can be set. It finds the right one, so it is asked one thing more: which number?
+        body |= {"prompt": f"{body['prompt']}type {label}: ", "grammar": 'root ::= "-"? [0-9]+ ("." [0-9]+)?', "n_predict": 8}
+        return Step("type", item.number, self.wait_for(lambda: self._call("/completion", body, 60)["content"], stopped, 60).strip(), step.why)
 
 
 def start() -> Own:

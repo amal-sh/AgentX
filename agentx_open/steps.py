@@ -20,7 +20,7 @@ SYSTEM = """You operate a Windows 11 computer for its user. You see the window i
 Answer with JSON: {"why": "few words", "do": "...", "target": number, "text": "..."}
 do is one of:
 press, double_press, right_press - target: the item's number (a switch turns the other way)
-type - target: the box's number, text: what to write
+type - target: the box's number, text: what to write. For a slider: the slider's number, text: only the number to set it to
 key - text: a key or keys, for example enter, ctrl+s, alt+left, win+d
 scroll - text: up or down
 open - text: an app's name, a full web address, or a full path of a file or folder
@@ -79,7 +79,7 @@ def schemas(v: View) -> list[dict]:
     def one(do: str, target: dict, text: dict) -> dict:
         return {**SCHEMA, "properties": {"why": {"type": "string", "maxLength": 80}, "do": {"const": do}, "target": target, "text": text}}
     none, words, empty = {"const": 0}, {"type": "string", "minLength": 1}, {"const": ""}
-    every, boxes = [i.number for i in v.items], [i.number for i in v.items if i.kind == "box"]
+    every, boxes = [i.number for i in v.items], [i.number for i in v.items if takes_text(i)]
     ways = [one(k, {"enum": every}, empty) for k in NEEDS_TARGET if k != "type" and every]
     ways += [one("type", {"enum": boxes}, words)] if boxes else []
     ways += [one("key", none, {"type": "string", "pattern": rf"^((ctrl|alt|shift|win)\+)?((ctrl|alt|shift|win)\+)?({_ONE_KEY})$"}), one("scroll", none, {"enum": ["up", "down"]}), one("wait", none, {"enum": ["1", "2", "5", "10", "30"]})]
@@ -238,8 +238,21 @@ def only_reads(command: str) -> bool:
     return any(_READS.search(p.split()[0]) for p in parts) and all(_READS.search(p.split()[0]) or _SUM.fullmatch(p) for p in parts)
 
 
+def takes_text(item: Item) -> bool:
+    """A box, or a slider that can be set to a number."""
+    return item.kind == "box" or item.kind == "slider" and bool(item.about)
+
+
+def slider_number(text: str) -> float:
+    if not (m := re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*%?", text.strip())):
+        raise RuntimeError("a slider needs just a number")
+    return float(m[1])
+
+
 def refusal(step: Step, item: Item | None) -> str:
     """Steps that this version never does, even with a yes."""
+    if step.do in ("press", "double_press") and item and item.kind == "slider" and item.about:  # a click would jump to its middle
+        return f"'{item.name}' is a slider at {item.about}. Use type with a number to set it"
     if step.do == "type":
         if item and _SECRET.search(item.name):
             return "passwords, codes and card details are typed only by the person"
@@ -287,6 +300,8 @@ def warning(step: Step, item: Item | None, view: View) -> str:
 def plain(step: Step, item: Item | None, view: View) -> str:
     """The question for the person: exactly what will happen."""
     name, where = f"'{item.name}'{_which(item, view)}" if item else "", f"in {view.title or 'Windows'}"
+    if step.do == "type" and item.kind == "slider":
+        return f"Set {name} to {step.text}, {where}?"
     if step.do == "type":
         old = f", instead of '{item.about}'" if replaces(item) else ""
         return f"Type this into {name}{old}, {where}?\n\n{step.text}"

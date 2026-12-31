@@ -17,6 +17,7 @@ from .steps import Item, Step, View
 _DECIDES = re.compile(r"(?:ok|okay|yes|continue|finish|apply|comment|follow|unfollow|call|start call|video call|voice call|join|leave|clear|download|upload|run|open (?:anyway|file)|keep anyway|sign ?in|log ?in|sign ?up|register|create account|"
                       r"disconnect|forget|unpair|merge|add to cart|end task|quit|sleep|hibernate|import|restore|connect|authori[sz]e|enable|disable|grant|always)\b", re.I)
 _GUARDS = re.compile(r"protect|firewall|defender|security|smartscreen|tamper|encrypt|bitlocker|remote|developer|camera|microphone|location|permission|access|admin|update|vpn|proxy|backup|sync|sharing|discover|script|execution|sudo", re.I)
+_SCREEN = re.compile(r"\d+ ?%.*|\d{3,} ?[x×] ?\d{3,}.*|\d+(?:\.\d+)? ?Hz.*|(?:Landscape|Portrait)(?: \(flipped\))?", re.I)  # scale, resolution and the like in Settings
 _SEARCH = re.compile(r"search|find|address|url|filter", re.I)
 _TERMINAL = re.compile(r"\b(?:terminal|powershell|command prompt|cmd|console|registry editor|regedit|run)\b", re.I)
 _WRITING = re.compile(r"notepad|\bword\b|wordpad|onenote|visual studio code|sticky notes|writer", re.I)
@@ -46,6 +47,8 @@ def asks(step: Step, item: Item | None, view: View, goal: str, before: list[tupl
             return f"'{item.name[:60]}' may confirm or start something."
         if item.kind == "switch" and _GUARDS.search(item.name) or "windows security" in place.lower():
             return "This may change how your computer is protected."
+        if item.kind in steps._OPTION and re.search(r"\bsettings\b", place, re.I) and _SCREEN.fullmatch(item.name.strip()):
+            return "This may change how your whole screen looks."
         if step.do == "double_press" and re.search(r"file explorer|program manager|desktop", place, re.I):
             return "This opens a file, and it may be a program."
     if step.do == "key":
