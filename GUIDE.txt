@@ -22,9 +22,11 @@ well, and 7-8B if it is a small Q4 file. Set the context length to 8192 or more 
 
 USE IT
 Type what you want and press Enter or the arrow. The line above it shows the present step, and the question Yes or No. The small
-arrow at its right opens all steps and earlier requests. You can move the bar by dragging that line. The red button stops.
+arrow at its right opens all steps and earlier requests. You can move the bar by dragging that line. While it works, the arrow becomes a stop button.
 The model sees the names of the buttons, boxes and texts of the window in front, and a
 picture of it when it needs one (see PICTURES). It can click, type, press keys, open apps, files and websites, and write PowerShell commands.
+While it works, the edge of the screen glows: in the colour of your theme while it does something, orange or yellow while it waits
+for your answer. A ring shows where the next click goes. You can click through both.
 It leaves the window you already had open alone. To use that one, say so: "in this window, ..."
 Things to try: what is my ip address / open wikipedia / open calculator and work out 45 times 12 /
 make a folder called test on my desktop / which files in Downloads are the largest

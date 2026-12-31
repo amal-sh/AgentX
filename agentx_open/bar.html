@@ -7,9 +7,9 @@
 <title>Agent X Open</title>
 <!-- The chat bar. It draws what bar.py says and sends back what was clicked. Texts come from other windows and from the model, so they are only ever put in with textContent, never as HTML. -->
 <style>
-:root { --bg: #1b1b1e; --ink: #f6f6f8; --a: #d3c8ff; --oa: #1d1733; --s: #2c2c30; --h: #3a3a40; --m: #b0b0b8; --r: #ff9d93; --g: #9be3bf; --edge: #45454c; --line: #38383d; --pop: #303036; --over: #3e3e45; --deep: #26262a; --idle: #5c5c64; --stop: #ff9d93; --onstop: #3b0f0a; --soft: cubic-bezier(.2,.8,.2,1); color-scheme: dark }
-:root[data-theme=retro] { --bg: #1b1b1b; --ink: #e8d8c9; --a: #f3701e; --oa: #1b1b1b; --s: #262b33; --h: #4b607f; --m: #ab9f94; --r: #ff9080; --g: #a9c9a4; --edge: #4b607f; --line: #333a45; --pop: #262b33; --over: #4b607f; --deep: #22262c; --idle: #4b607f; --stop: #e8d8c9; --onstop: #1b1b1b }
-:root[data-theme=gold] { --bg: #030303; --ink: #f2f2f4; --a: #ffdb89; --oa: #1b1503; --s: #2c2c2e; --h: #3d3d40; --m: #a6a6ac; --r: #ff9d93; --g: #a8d8b0; --edge: #4a4a4f; --line: #2c2c2e; --pop: #2c2c2e; --over: #464649; --deep: #1a1a1b; --idle: #66666c; --stop: #ff9d93; --onstop: #3b0f0a }
+:root { --bg: #1b1b1e; --ink: #f6f6f8; --a: #d3c8ff; --oa: #1d1733; --s: #2c2c30; --h: #3a3a40; --m: #b0b0b8; --r: #ff9d93; --g: #9be3bf; --edge: #45454c; --line: #38383d; --pop: #303036; --over: #3e3e45; --deep: #26262a; --idle: #5c5c64; --soft: cubic-bezier(.2,.8,.2,1); color-scheme: dark }
+:root[data-theme=retro] { --bg: #1b1b1b; --ink: #e8d8c9; --a: #f3701e; --oa: #1b1b1b; --s: #262b33; --h: #4b607f; --m: #ab9f94; --r: #ff9080; --g: #a9c9a4; --edge: #4b607f; --line: #333a45; --pop: #262b33; --over: #4b607f; --deep: #22262c; --idle: #4b607f; }
+:root[data-theme=gold] { --bg: #030303; --ink: #f2f2f4; --a: #ffdb89; --oa: #1b1503; --s: #2c2c2e; --h: #3d3d40; --m: #a6a6ac; --r: #ff9d93; --g: #a8d8b0; --edge: #4a4a4f; --line: #2c2c2e; --pop: #2c2c2e; --over: #464649; --deep: #1a1a1b; --idle: #66666c; }
 * { box-sizing: border-box }
 #bar, #ask, .side > button, .small { transition: background-color .3s, border-color .3s, color .3s, transform .15s, filter .2s }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overflow: hidden; user-select: none; font: 15px/1.35 'Segoe UI Variable Text', 'Segoe UI', sans-serif }
@@ -25,6 +25,8 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-
 .main { background: var(--a); color: var(--oa); font-weight: 700; padding: 0 20px }
 .up { animation: up .3s var(--soft) } @keyframes up { from { opacity: 0; transform: translateY(8px) } }
 .pop { animation: pop .25s var(--soft) } @keyframes pop { from { opacity: 0; transform: scale(.7) } }
+
+.hello #status { animation: up .35s .3s var(--soft) backwards } .hello #ask > * { animation: up .35s .42s var(--soft) backwards } .hello #start { animation: pop .4s .6s var(--soft) backwards }
 
 #fold { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .4s cubic-bezier(.2,.9,.2,1), visibility .4s }
 #fold.open { grid-template-rows: 1fr; visibility: visible } #fold > div { min-height: 0; overflow: hidden } #fold.spill > div { overflow: visible }
@@ -56,7 +58,7 @@ input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: none; ou
 @keyframes turn { to { transform: rotate(1turn) } } @keyframes breathe { 50% { transform: scale(1.4); opacity: .6 } }
 #ask { display: flex; align-items: center; gap: 4px; background: var(--s); border-radius: 20px; padding: 4px 8px 4px 18px } #ask .icon { width: 32px; height: 32px; min-height: 32px; border-radius: 12px } #start svg { width: 17px; height: 17px } #stop svg { width: 12px; height: 12px } #gear { margin-right: 4px } #goal { min-height: 40px; font-size: 17px }
 #gear span { position: relative; width: 20px; height: 20px } #gear svg { position: absolute; inset: 0; transition: opacity .2s, transform .35s var(--soft) } #gear svg:last-child, #gear[aria-expanded=true] svg:first-child { opacity: 0; transform: rotate(90deg) scale(.6) } #gear[aria-expanded=true] { background: var(--h); color: var(--ink) } #gear[aria-expanded=true] svg:last-child { opacity: 1; transform: none }
-#start { background: var(--a); color: var(--oa) } #stop { background: var(--stop); color: var(--onstop) }
+#start, #stop { background: var(--a); color: var(--oa) }
 .chips { display: flex; gap: 3px; flex: none } .chips i { width: 11px; height: 11px; border-radius: 50%; border: 1px solid #ffffff40 }
 ::-webkit-scrollbar { width: 10px } ::-webkit-scrollbar-thumb { background: var(--idle); border-radius: 9px; border: 3px solid transparent; background-clip: padding-box }
 @media (prefers-reduced-motion: reduce) { *, *::before { animation-duration: .01ms !important; transition-duration: .01ms !important } .dot { animation: none !important } }
@@ -227,7 +229,7 @@ function follow() {
 }
 new ResizeObserver(follow).observe($('bar'));
 addEventListener('resize', follow);
-addEventListener('pywebviewready', () => app().ready().then(() => { shape = ''; follow(); $('goal').focus(); }));
+addEventListener('pywebviewready', () => app().ready().then(() => { document.body.classList.add('hello'); setTimeout(() => document.body.classList.remove('hello'), 1500); shape = ''; follow(); $('goal').focus(); }));
 </script>
 </body>
 </html>

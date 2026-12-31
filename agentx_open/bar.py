@@ -14,7 +14,7 @@ from typing import Callable
 from agentx import hotkey
 from agentx.stop import EmergencyStop
 
-from . import agent, model as models, own, report, screen, steps
+from . import agent, model as models, overlay, own, report, screen, steps
 
 DATA = Path(__file__).resolve().parent.parent / "data-open"
 RUNS = DATA / "runs.jsonl"
@@ -48,6 +48,7 @@ class Bar:
         self.aside: Callable[[bool], None] = lambda away: None
         self.quiet: Callable[[bool], None] = lambda on: None
         self.close: Callable[[], None] = lambda: None
+        self.mark: Callable = lambda spot=None: None
 
     def state(self) -> dict:
         note = self._note if time.monotonic() < self._until else ""
@@ -179,9 +180,12 @@ class Bar:
         import comtypes
         comtypes.CoInitialize()
         start, trace, number = time.monotonic(), [], time.time_ns()
-        _add({"begun": number, "when": time.strftime("%Y-%m-%d %H:%M"), "model": model.name, "place": place, "request": goal})  # so that a crash in the middle leaves a trace
+        _add({"begun": number, "version": report.VERSION, "when": time.strftime("%Y-%m-%d %H:%M"), "model": model.name, "place": place, "request": goal})  # so that a crash in the middle leaves a trace
         try:
+            if size := getattr(model, "context", lambda: 0)():
+                trace.append({"the model is loaded with a context of": size})
             desktop = screen.Desktop(lambda: self.stop.pressed, self.aside, goal, self._last)
+            desktop.mark = self.mark
             tell = lambda text: self.events.put(("tell", text))
             end = agent.run(goal, desktop, model, self.approve, tell, lambda: self.stop.pressed, before=self._before, note=trace.append, auto=lambda: self.auto)
             self._last = desktop.last or self._last
@@ -301,7 +305,7 @@ def _save(goal: str, name: str, end: agent.End, seconds: float, trace: list[dict
     done = [re.sub(r"typed '.*' into", "typed something into", d.split("\n   output:")[0], flags=re.S) for d in end.done]
     number = number or time.time_ns()
     reason = {"reason": end.text} if end.text and end.how in ("problem", "too long", "stuck") else {}  # an answer may be private
-    _add({"id": number, "when": time.strftime("%Y-%m-%d %H:%M"), "model": name, "place": place, "request": goal, "ended": end.how, **reason, "steps": done, "trace": list(trace), "seconds": round(seconds)})
+    _add({"id": number, "version": report.VERSION, "when": time.strftime("%Y-%m-%d %H:%M"), "model": name, "place": place, "request": goal, "ended": end.how, **reason, "steps": done, "trace": list(trace), "seconds": round(seconds)})
     return number
 
 
@@ -324,8 +328,14 @@ def _add(row: dict) -> None:
 
 # --- the real window ---
 
-WIDE, TALL, ROOM, EDGE = 700, 710, 630, 14  # in units of 1/96 inch. The bar keeps ROOM above its lower edge for the lists that open upwards
+WIDE, TALL, ROOM, EDGE, BELOW = 700, 710, 630, 14, 180  # in units of 1/96 inch. The bar keeps ROOM above its lower edge for the lists that open upwards
+RISE = 0.55  # seconds that the bar takes to come up at the start
 NAMES = {"submit", "reply", "halt", "rate", "mode", "choose", "which", "choose_file", "reach", "retry", "report", "forget", "theme", "leave"}  # all that the page may ask for
+
+
+def settle(part: float) -> float:
+    """From 0 to 1, quick at first, and a little over 1 before the end."""
+    return 1 + 2.1 * (part - 1) ** 3 + 1.1 * (part - 1) ** 2
 
 
 class _Page:
@@ -353,7 +363,7 @@ class Shell:
 
     def __init__(self, bar: Bar, webview):
         self._bar, self._webview, self._hwnd, self._turn, self._lock = bar, webview, 0, 0, threading.Lock()
-        self._boxes, self._away = [], False
+        self._boxes, self._away, self._rest, self._glow = [], False, None, None  # _rest: its place, until it has come up
         self._user32, self._gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
         self._gdi32.CreateRoundRectRgn.restype = self._gdi32.CreateRectRgn.restype = wintypes.HRGN
         self._gdi32.CombineRgn.argtypes = [wintypes.HRGN, wintypes.HRGN, wintypes.HRGN, ctypes.c_int]
@@ -376,10 +386,23 @@ class Shell:
         self._cut()  # nothing is seen until the page has told its shape
         area, scale = self._area()
         wide, tall = round(WIDE * scale), round(TALL * scale)
-        self._user32.SetWindowPos(self._hwnd, -1, (area.left + area.right - wide) // 2, area.bottom - tall - round(EDGE * scale), wide, tall, 0x10)
+        left, top, below = (area.left + area.right - wide) // 2, area.bottom - tall - round(EDGE * scale), round(BELOW * scale)
+        self._user32.SetWindowPos(self._hwnd, -1, left, top + below, wide, tall, 0x10)
+        self._rest = left, top, below
+        self._glow = overlay.Overlay(self._screen, lambda: self._bar.stop.pressed)
+        self._bar.mark = self._glow.mark
         self.window.show()
         self._bar.show(self._bar.state())
         threading.Thread(target=self._bar.loop, daemon=True).start()
+
+    def _rise(self, left: int, top: int, below: int) -> None:
+        """The bar comes up from under the edge of the screen, a little too far, and settles."""
+        start, part = time.monotonic(), 0.0
+        while part < 1:
+            part = min(1.0, (time.monotonic() - start) / RISE)
+            self._user32.SetWindowPos(self._hwnd, None, left, top + round(below * (1 - settle(part))), 0, 0, 0x1 | 0x4 | 0x10)
+            ctypes.windll.dwmapi.DwmFlush()  # until the next picture of the screen
+        self._rest = None
 
     def _plain(self) -> None:
         """Without Windows' own background effect: it would fill the whole window, also where the shape is cut away."""
@@ -391,15 +414,26 @@ class Shell:
         self._user32.GetMonitorInfoW(self._user32.MonitorFromWindow(self._hwnd, 2), info)
         return wintypes.RECT(*(ctypes.c_long(info[i]).value for i in range(5, 9))), self._user32.GetDpiForWindow(self._hwnd) / 96
 
+    def _screen(self) -> tuple[int, int, int, int, float]:
+        """The whole screen that the bar is on, and its scale."""
+        info = (wintypes.DWORD * 10)(40)
+        self._user32.GetMonitorInfoW(self._user32.MonitorFromWindow(self._hwnd, 2), info)
+        return *(ctypes.c_long(info[i]).value for i in range(1, 5)), self._user32.GetDpiForWindow(self._hwnd) / 96
+
     def _show(self, state: dict) -> None:
+        if self._glow:
+            self._glow.tell(state)
         self.window.run_js(f"show({json.dumps(state)})")
 
     def _shape(self, turn: int, scale: float, boxes: list) -> None:
         """Only these round boxes are part of the window. Everywhere else you see and click what is behind it."""
         with self._lock:
             if turn >= self._turn and self._hwnd:
+                first = not self._boxes
                 self._turn, self._boxes = turn, [[round(n * scale) for n in (x, y, x + w, y + h, 2 * r)] for x, y, w, h, r in boxes]
                 self._cut()
+                if first and self._rest:
+                    threading.Thread(target=self._rise, args=self._rest, daemon=True).start()
 
     def _cut(self) -> None:
         whole = self._gdi32.CreateRectRgn(0, 0, 0, 0)
@@ -410,6 +444,8 @@ class Shell:
         self._user32.SetWindowRgn(self._hwnd, whole, True)  # Windows owns the shape from here on
 
     def _move(self, x: float, y: float) -> None:
+        if self._rest:
+            return  # still coming up
         r = wintypes.RECT()
         with self._lock:  # the page's calls come in threads of their own
             self._user32.GetWindowRect(self._hwnd, ctypes.byref(r))

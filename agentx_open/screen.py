@@ -10,6 +10,7 @@ import struct
 import subprocess
 import threading
 import time
+import uuid
 import zlib
 from ctypes import wintypes
 from pathlib import Path
@@ -101,6 +102,7 @@ def here(goal: str) -> bool:
 class Desktop:
     _written = "", ""  # the box with the most text, and that text
     _slow = _blind = 0  # a window with a part that never answers, and one that can't be drawn
+    mark: Callable = staticmethod(lambda spot=None: None)  # shows the person the place of the next click
 
     def __init__(self, stopped: Callable[[], bool] = lambda: False, aside: Callable[[bool], None] = lambda away: None, goal: str = "", last: int = 0):
         """aside(True) takes Agent X's own window out of the way of a mouse click, aside(False) brings it back."""
@@ -418,6 +420,19 @@ class Desktop:
             self._aside(False)
         time.sleep(0.7)
 
+    def aim(self, step: Step | None = None, item: Item | None = None) -> None:
+        """Show the person where this step is going to click or type, before it does. Without a step: nowhere."""
+        spot = None
+        try:
+            if step and step.do == "point":
+                spot = self._place(step.spot)
+            elif step and item and step.do in ("press", "double_press", "right_press", "type"):
+                b = self._parts[item.number].CachedBoundingRectangle
+                spot = ((b.left + b.right) // 2, (b.top + b.bottom) // 2) if b.right > b.left else None
+            self.mark(spot if spot and self._ours(_window_at(*spot)) else None)
+        except Exception:
+            pass  # only decoration
+
     def _click(self, p, button: str, times: int) -> None:
         if way := self._way(p, _SCROLL_TO):
             try:
@@ -730,7 +745,7 @@ def picture(hwnd: int, wide: int = 96, high: int = 60) -> bytes:
 
 
 def photo(hwnd: int, marks: list[tuple[int, int, int]] = (), around: tuple[float, float] | None = None, most: int = 1280) -> bytes:
-    """The window as a PNG picture, at most this many dots wide or high. marks: (number, left, top) on the screen. around: only a square piece with this place in its middle."""
+    """The window as a picture, at most this many dots wide or high. marks: (number, left, top) on the screen. around: only a square piece with this place in its middle."""
     r = wintypes.RECT()
     user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
     for f in (user.GetDC, gdi.CreateCompatibleDC, gdi.CreateCompatibleBitmap, gdi.SelectObject, gdi.CreateFontW, gdi.CreateSolidBrush):
@@ -769,10 +784,48 @@ def photo(hwnd: int, marks: list[tuple[int, int, int]] = (), around: tuple[float
         gdi.SelectObject(small, old[1])
         if not gdi.GetDIBits(small, two, 0, high, dots, ctypes.byref(head), 0):
             return b""
-        return _png(wide, high, dots.raw)
+        picture = _png(wide, high, dots.raw)
+        return picture if len(picture) < BIG else _jpeg(wide, high, dots) or picture  # a page with photos
     finally:
         gdi.SelectObject(small, old_font), gdi.SelectObject(big, old[0])
         gdi.DeleteObject(one), gdi.DeleteObject(two), gdi.DeleteObject(font), gdi.DeleteObject(black), gdi.DeleteDC(big), gdi.DeleteDC(small), user.ReleaseDC(None, screen)
+
+
+BIG = 200_000  # bytes. A bigger picture is made smaller, because sending and reading it takes the model longer
+
+
+def _jpeg(wide: int, high: int, dots, quality: int = 75) -> bytes:
+    """The same dots as a much smaller JPEG, made by Windows itself. Empty if that didn't work."""
+    plus, ole, k = ctypes.WinDLL("gdiplus"), ctypes.WinDLL("ole32"), ctypes.WinDLL("kernel32")
+    k.GlobalLock.restype, k.GlobalLock.argtypes, k.GlobalUnlock.argtypes = ctypes.c_void_p, [ctypes.c_void_p], [ctypes.c_void_p]
+    guid = lambda text: (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+    token, image, stream, block = ctypes.c_size_t(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+
+    class Setting(ctypes.Structure):
+        _fields_ = [("count", ctypes.c_size_t), ("what", ctypes.c_ubyte * 16), ("many", ctypes.c_uint32), ("kind", ctypes.c_uint32), ("value", ctypes.c_void_p)]
+    number = ctypes.c_uint32(quality)
+    setting = Setting(1, guid("1d5be4b5-fa4a-452d-9cdd-5db35105e7eb"), 1, 4, ctypes.addressof(number))
+    if plus.GdiplusStartup(ctypes.byref(token), (ctypes.c_uint64 * 3)(1), None):
+        return b""
+    try:
+        if plus.GdipCreateBitmapFromScan0(wide, high, wide * 4, 0x22009, dots, ctypes.byref(image)) or ole.CreateStreamOnHGlobal(None, True, ctypes.byref(stream)):
+            return b""
+        if plus.GdipSaveImageToStream(image, stream, guid("557cf401-1a04-11d3-9a73-0000f81ef32e"), ctypes.byref(setting)):
+            return b""
+        size = ctypes.c_uint64()
+        ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_int64, ctypes.c_uint32, ctypes.c_void_p)(5, "Seek")(stream, 0, 1, ctypes.byref(size))  # where the writing ended
+        if ole.GetHGlobalFromStream(stream, ctypes.byref(block)) or not (start := k.GlobalLock(block)):
+            return b""
+        try:
+            return ctypes.string_at(start, size.value)
+        finally:
+            k.GlobalUnlock(block)
+    finally:
+        if stream:
+            ctypes.WINFUNCTYPE(ctypes.c_ulong)(2, "Release")(stream)
+        if image:
+            plus.GdipDisposeImage(image)
+        plus.GdiplusShutdown(token)
 
 
 def _png(wide: int, high: int, dots: bytes) -> bytes:
@@ -809,7 +862,7 @@ def where(text: str, apps: dict[str, str]) -> tuple[str, str]:
     close = [n for n in apps if name and f" {name} " in f" {_plain(n)} "]
     if len(close) == 1:
         return "app", apps[close[0]]
-    raise RuntimeError("more than one app fits: " + ", ".join(sorted(close)[:6]) if close else f"there is no app called '{text}'")
+    raise RuntimeError("more than one app fits: " + ", ".join(sorted(close)[:6]) if close else f"there is no app called '{text}'" + (". To search the web for it, open google.com first" if len(name.split()) > 3 else ""))
 
 
 # The command arrives as text, so that a mistake in its spelling is noticed too. A program's own messages (NativeCommandError) aren't errors.

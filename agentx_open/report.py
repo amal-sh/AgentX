@@ -16,7 +16,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-VERSION = "2026-12-31 n"
+VERSION = "2026-12-31 s"
 MOST = 60  # requests in one report
 LISTS = ("list item", "cell", "tree item")
 ENDS = {"finished": "the model said it is finished", "stuck": "the model said it can't", "declined": "the person said no", "stopped": "stopped", "problem": "PROBLEM", "too long": "too many steps", "cut off": "NOT RECORDED: Agent X was closed or crashed in the middle"}
@@ -86,13 +86,18 @@ def computer() -> list[str]:
     return out
 
 
+def _cost(e: dict) -> str:
+    """Why an answer took its time: how many tokens the model read and wrote, and how many of these were hidden thinking."""
+    return (f"; read {e['read']}, wrote {e['wrote']}, of that thinking {e['thought']}" if "wrote" in e else "") + ("; asked not to think long" if e.get("brisk") else "")
+
+
 def _line(e: dict) -> str:
     if "look" in e:
         kinds = ", ".join(f"{n} {k}" for k, n in e["shown"].items()) or "no items"
         return f"  saw {e['look']}: {kinds}" + (f"; LEFT OUT {e['left out']}" if e["left out"] else "") + (f"; {e['new']} new" if e["new"] else "") + f"; {e['texts']} texts ({e['seconds']} s)"
     if "step" in e:
         rest = [e[k] for k in ("item", "text", "said") if e.get(k)] + ([f"{e['letters']} letters"] if "letters" in e else []) + ([f"{e['same name']} items have this name"] if "same name" in e else [])
-        return f"  chose {e['step']}" + (f" | {' | '.join(rest)}" if rest else "") + (f" | reason: {e['why']}" if e.get("why") else "") + f" ({e['seconds']} s)"
+        return f"  chose {e['step']}" + (f" | {' | '.join(rest)}" if rest else "") + (f" | reason: {e['why']}" if e.get("why") else "") + f" ({e['seconds']} s{_cost(e)})"
     return "    " + ", ".join(f"{k}: {v}" for k, v in e.items())
 
 
@@ -126,7 +131,7 @@ def make(file: Path, comment: str = "") -> str:
         out.append(f"- {clean(model)}: {len(mine)} requests; really worked: " + ", ".join(f"{k} {n}" for k, n in Counter(mark(r) for r in mine).items()) + "; ended: " + ", ".join(f"{k} {n}" for k, n in Counter(r["ended"] for r in mine).items())
                    + (f"; seconds for one answer: middle {times[len(times) // 2]}, slowest {times[-1]}" if times else ""))
     for r in runs[-MOST:]:
-        out += ["", f"=== {r['when']} | {clean(r.get('model', '?'))}" + (f" ({r['place']})" if r.get("place") else ""), f"Request: {clean(r['request'], 500)}"]
+        out += ["", f"=== {r['when']}" + (f" | version {r['version']}" if r.get("version") else "") + f" | {clean(r.get('model', '?'))}" + (f" ({r['place']})" if r.get("place") else ""), f"Request: {clean(r['request'], 500)}"]
         out += [_line(e) for e in r["trace"]] if r.get("trace") else [f"  ({len(r.get('steps', []))} steps, no details)"]
         out += [f"End: {ENDS.get(r['ended'], r['ended'])}" + (f": {clean(r['reason'])}" if r.get("reason") else "") + f" | {r['seconds']} s | REALLY WORKED: {mark(r)}"]
     return "\n".join(out) + "\n"

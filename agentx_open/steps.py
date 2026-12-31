@@ -30,7 +30,7 @@ open - text: an app's name, a full web address, or a full path of a file or fold
 window - text: the title of another window that is already open. To start an app, use open
 command - text: one PowerShell command; you see its output. Good for files, facts about the computer, and settings
 wait - text: seconds
-finished - text: the answer or what was done. Only when the screen or an output shows that the whole request is done
+finished - text: what was done, or the full answer itself: when a list is wanted, write its entries, not where they are. Only when the screen or an output shows that the whole request is done
 stuck - text: why it can't be done
 
 Examples:
@@ -131,7 +131,8 @@ def is_it(what: str, piece: bytes) -> tuple[list[dict], list[dict]]:
 
 
 def _image(picture: bytes) -> dict:
-    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(picture).decode()}}
+    kind = "jpeg" if picture.startswith(b"\xff\xd8") else "png"
+    return {"type": "image_url", "image_url": {"url": f"data:image/{kind};base64," + base64.b64encode(picture).decode()}}
 
 
 def without_doubles(names: list[tuple[str, str]]) -> list[int]:
@@ -274,6 +275,7 @@ def second_thought(step: Step, item: Item | None, view: View, chosen: list[tuple
 
 _SERIOUS = re.compile(r"\b(?:delete|remove|erase|discard|empty|clear (?:all|history|data)|format|reset|wipe|uninstall|install|update now|download and install|send|post|publish|submit|reply|share|tweet|buy|pay|purchase|order|checkout|"
                       r"check out|place order|transfer|subscribe|book now|donate|sign out|log ?out|log off|shut ?down|restart|deactivate|block|unfriend|accept|agree|allow|confirm|don.t save|replace|overwrite|run anyway|turn off)\b", re.I)
+_SEARCHES = re.compile(r"^submit (?:your |the )?search(?: query)?$", re.I)  # the button of a search box
 _CHAT = re.compile(r"whatsapp|telegram|discord|teams|slack|messenger|instagram|facebook|gmail|outlook|\bmail\b|signal|skype|snapchat|linkedin|reddit|\bx\b|twitter", re.I)
 _SECRET = re.compile(r"pass(?:word|code|phrase|key)?\b|\bpin\b|\botp\b|one[- ]time|cvv|cvc|security code|card number|credit card|debit card|expiry|iban|account number|recovery (?:key|phrase)|seed phrase|aadhaar|social security", re.I)
 _READS = re.compile(r"(?:Get-(?!Credential|Clipboard)|Select-|Where-|Sort-|Measure-|Group-|Format-(?:Table|List|Wide)|Out-String|Test-(?:Path|Connection|NetConnection)|Resolve-|ConvertTo-|Compare-Object|Write-Output)[\w-]*$|"
@@ -334,7 +336,7 @@ def warning(step: Step, item: Item | None, view: View) -> str:
     """The red warning of a risky step. Empty: a normal step."""
     keys = set(re.split(r"\s*\+\s*", step.text.lower().strip())) if step.do == "key" else set()
     chat = _CHAT.search(f"{view.title} {view.app}")
-    if step.do in ("press", "double_press") and item and _SERIOUS.search(item.name):
+    if step.do in ("press", "double_press") and item and _SERIOUS.search(_SEARCHES.sub("", item.name)):
         return f"'{item.name}' may not be possible to undo."
     if step.do == "command" and not only_reads(step.text):
         return "This command can change your computer. Read it first."

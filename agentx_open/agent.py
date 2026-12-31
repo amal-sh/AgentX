@@ -12,6 +12,7 @@ from .model import NoModel, Stopped
 from .steps import Item, Step, View
 
 MOST = 25
+LOADING = 1.5  # seconds until a second look at a window that shows almost nothing yet
 THEY_SAID_DONE = "You said that it is done."
 
 
@@ -31,10 +32,11 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
     done: list[str] = []
     learned = getattr(model, "learned_history", False)  # our own trained model
     refused = lambda step, item, reason: f"{steps.past(step, item)} - this FAILED: {reason}" if learned and step and step.do not in ("finished", "stuck") else f"refused: {reason}"
-    wrong, last, same, shown = 0, None, 0, None
+    wrong, last, same, shown, broke = 0, None, 0, None, None
     chosen: list[tuple[str, str, str]] = []
     asked: set[tuple[str, str]] = set()
     used: list[tuple[Step, Item | None]] = []
+    aim = getattr(screen, "aim", lambda *what: None)
     sees, wanted, height_first = not learned and getattr(model, "sees", False), False, False  # pictures
     for _ in range(most * 2):
         if stopped():
@@ -43,7 +45,13 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
             break
         try:
             start = time.monotonic()
+            aim()
             view: View = screen.look()
+            if sees and shown and not wanted and view.title and (view.unread or len(view.items) < steps.FEW):  # after a step this mostly means that it is still loading, and a picture of that helps nobody
+                end = time.monotonic() + LOADING
+                while time.monotonic() < end and not stopped():
+                    time.sleep(0.05)
+                view = screen.look()
             note(report.seen(view, time.monotonic() - start))
             if shown and done and not learned and "FAILED" not in done[-1] and shown[0] in ("press", "double_press", "right_press", "point", "key", "scroll"):
                 done[-1] += steps.changed(shown[1], view) or (" - it worked, the window changed" if shown[0] == "point" else "")  # there, no list shows what happened
@@ -54,18 +62,21 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
                 picture = screen.shot(view.items)
                 note({"picture": f"{len(picture) // 1024} KB for the model" if picture else "none could be taken"})
             wanted = False
-            start, said = time.monotonic(), ""
+            start, said, cost = time.monotonic(), "", {}
             if learned:
                 step = model.choose(goal, view, done, before, stopped)
             else:
+                # A model that is slow because it thinks at length does that only after something went wrong
+                brisk = {"quick": True} if getattr(model, "thinks_long", False) and not (done and ("FAILED" in done[-1] or done[-1].startswith("refused"))) else {}
                 try:
-                    said = model.ask(steps.messages(goal, view, done, before, sees, picture), steps.schemas(view, sees, bool(picture)), stopped)
+                    said = model.ask(steps.messages(goal, view, done, before, sees, picture), steps.schemas(view, sees, bool(picture)), stopped, **brisk)
                 except NoModel as e:
                     if not picture:
                         raise
                     sees, picture = False, b""  # this model program can't use pictures after all, or the picture was too much for it
                     note({"picture refused": str(e)})
-                    said = model.ask(steps.messages(goal, view, done, before), steps.schemas(view), stopped)
+                    said = model.ask(steps.messages(goal, view, done, before), steps.schemas(view), stopped, **brisk)
+                cost = {**getattr(model, "used", {}), **({"brisk": True} if brisk else {})}
                 step = steps.parse(said)
                 if step and step.do == "point" and sees and view.title and (picture := picture or screen.shot(())):
                     ask = lambda question: model.ask(*question, stopped, quick=True)
@@ -82,7 +93,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
         except NoModel as e:
             return End("problem", str(e), done)
         item = next((i for i in view.items if step and i.number == step.target), None)
-        note(report.chosen(step, item, view, took) if step else report.not_a_step(said, took))
+        note((report.chosen(step, item, view, took) if step else report.not_a_step(said, took)) | cost)
         fault = ("the answer wasn't one of the possible steps" if not step else
                  "you can't look at pictures. Use the list" if step.do in steps.SIGHT and not sees else
                  f"'{step.text[:60]}' wasn't found in the picture" if step.do == "point" and not step.spot else
@@ -91,7 +102,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
                  f"there is no item {step.target} in the list" if step.do in steps.NEEDS_TARGET and not item else
                  f"'{item.name}' isn't a box to type in" if step.do == "type" and not steps.takes_text(item) else steps.refusal(step, item))
         if not fault and step.do in ("command", "open", "window") and (step.do, "", step.text) == last:
-            fault = f"this was just done: {steps.past(step, None)}. Use its result or do something else"
+            fault = "this was just tried and it didn't work. Do something else" if broke == last and not learned else f"this was just done: {steps.past(step, None)}. Use its result or do something else"
         if fault:
             wrong += 1
             note({"refused": report.about(fault, item)})
@@ -116,6 +127,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
         last = now
         if same > 3 and step.do not in ("scroll", "wait"):
             return End("problem", "The model kept repeating the same step.", done)
+        aim(step, item)
         by_itself = auto()
         warning = automatic.asks(step, item, view, goal, used) if by_itself else steps.warning(step, item, view)
         if by_itself and not warning:
@@ -140,7 +152,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
         except Stopped:
             return End("stopped", "", done)
         except Exception as e:
-            wrong += 1
+            wrong, broke = wrong + 1, now
             note({"FAILED": report.about(str(e), item)})
             done.append(f"{steps.past(step, item)} - this FAILED: {str(e)[:200]}")
             tell(f"That didn't work: {str(e)[:200]}")

@@ -9,7 +9,7 @@ Type what you want, and a local AI model does it on Windows: it opens apps, clic
 | **Ask me** (the start) | It asks before every step |
 | **Auto** | It does normal steps by itself and asks before risky ones, such as sending, deleting, installing, or commands that change something |
 
-`Ctrl+Alt+Q` stops everything at once.
+`Ctrl+Alt+Q` stops everything at once. While the model uses the screen, its edge glows, and a ring shows where the next click goes.
 
 This is a student project. Small models make mistakes, and no list of risky steps is complete, so read a question before you say yes, and stay at the computer in Auto.
 
@@ -38,6 +38,7 @@ Things to try: *what is my ip address*, *open wikipedia and search for the moon*
 | File | What it does |
 |---|---|
 | `agentx_open/bar.py`, `bar.html` | The window: a chat bar at the bottom of the screen |
+| `agentx_open/overlay.py` | The light at the edge of the screen while it works, and the ring where it will click |
 | `agentx_open/agent.py` | The loop above |
 | `agentx_open/screen.py` | Reads and uses windows, opens things, runs commands |
 | `agentx_open/steps.py` | What the model is told, the kinds of steps, warnings and refusals |

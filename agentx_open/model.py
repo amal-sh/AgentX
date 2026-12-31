@@ -47,6 +47,30 @@ def local_address(text: str) -> str:
         text += "/v1"
     return text.replace("//localhost", "//127.0.0.1", 1)
 
+SLOW = 25  # seconds for one answer. Below that, thinking is worth its time: without it a real Gemma got careless
+
+
+def _reason(e: urllib.error.HTTPError) -> str:
+    """What the model program itself says about a problem, in short."""
+    try:
+        said = json.loads(e.read())["error"]
+        return " ".join(str(said["message"] if isinstance(said, dict) else said).split())[:160]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+def _used(reply: dict, out: dict) -> dict:
+    """What an answer cost, in tokens. Empty when the program doesn't say it."""
+    try:
+        cost = reply["usage"]
+        wrote, thought = cost["completion_tokens"], (cost.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        if thought is None:  # then about as much of it as its share of the letters
+            hidden, shown = len(out.get("reasoning_content") or out.get("reasoning") or ""), len(out.get("content") or "")
+            thought = wrote * hidden // max(1, hidden + shown)
+        return {"read": int(cost["prompt_tokens"]), "wrote": int(wrote), "thought": int(thought)}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {}
+
 
 class Model:
     """One connected model."""
@@ -56,6 +80,8 @@ class Model:
         self._level = 0  # the strictest answer format that this program understands
         self._sight: tuple[str | None, bool] = None, False
         self._brief = True
+        self._thinks_long: str | None = None  # the name of a model whose long thinking made it slow
+        self.used: dict = {}  # of the last answer, in tokens: read, wrote, and how much of that was hidden thinking
         atexit.register(self.close)
 
     def _call(self, path: str, body: dict | None = None, timeout: float = 5, root: str = "") -> dict:
@@ -89,9 +115,26 @@ class Model:
                 continue
         return False
 
+    def context(self) -> int:
+        """How much text LM Studio loaded this model for. A big one needs much of the graphics card. 0: not known."""
+        try:
+            rows = self._call("/api/v0/models", timeout=2, root=self.address.removesuffix("/v1"))["data"]
+            return int(next(r["loaded_context_length"] for r in rows if r.get("id") == self.name))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+            return 0
+
     def ask(self, messages: list[dict], schemas: list[dict], stopped: Callable[[], bool] = lambda: False, seconds: float = 180, quick: bool = False) -> str:
-        """quick: a small question that needs no long thinking first."""
-        return self.wait_for(lambda: self._ask(messages, schemas, seconds, quick), stopped, seconds)
+        """quick: a question that needs no long thinking first."""
+        start = time.monotonic()
+        said = self.wait_for(lambda: self._ask(messages, schemas, seconds, quick), stopped, seconds)
+        if not quick and time.monotonic() - start > SLOW and self.used.get("thought", 0) > self.used.get("wrote", 0) / 2:
+            self._thinks_long = self.name
+        return said
+
+    @property
+    def thinks_long(self) -> bool:
+        """It was slow, and mostly because of its hidden thinking."""
+        return self._thinks_long == self.name
 
     def wait_for(self, question: Callable[[], str], stopped: Callable[[], bool], seconds: float) -> str:
         """The model's answer. It ends early when the emergency stop is pressed."""
@@ -114,7 +157,10 @@ class Model:
             if self._process and self._process.poll() is not None:
                 raise NoModel("The model stopped by itself. It may be too big for this computer.")
             if isinstance(got[0], urllib.error.HTTPError):
-                raise NoModel(f"The model program reported a problem ({got[0].code}).")
+                said = _reason(got[0])
+                if re.search(r"no models? (?:is |are )?(?:currently )?loaded", said, re.I):
+                    raise NoModel("No model is loaded in the model program any more. Load it there again. If it runs on another computer, check the connection.")
+                raise NoModel(f"The model program reported a problem ({got[0].code}{': ' + said if said else ''}).")
             raise NoModel("The model didn't answer. Is it still running?")
         return got[0]
 
@@ -135,8 +181,9 @@ class Model:
         for level in range(self._level, len(schemas) + 1):  # the last level: no limits at all
             extra = {"response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True, "schema": schemas[level]}}} if level < len(schemas) else {}
             try:
-                out = self._call("/chat/completions", {**body, **extra}, seconds)["choices"][0]["message"]
-                self._level = level
+                reply = self._call("/chat/completions", {**body, **extra}, seconds)
+                out = reply["choices"][0]["message"]
+                self._level, self.used = level, _used(reply, out)
                 return out.get("content") or out.get("reasoning_content") or ""
             except urllib.error.HTTPError as e:
                 if level == len(schemas) or e.code not in (400, 422, 500, 501):
