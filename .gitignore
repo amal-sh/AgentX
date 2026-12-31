@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+data-open/
+runner/
+*.gguf
+Agent X report.txt

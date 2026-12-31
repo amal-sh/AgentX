@@ -1,0 +1,2 @@
+comtypes==1.5.1
+customtkinter==6.0.0

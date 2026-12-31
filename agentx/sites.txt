@@ -1,0 +1,68 @@
+# name, other names = address = a word that its page title shows
+# Google
+google classroom, classroom, gclassroom = https://classroom.google.com = classroom
+google drive, drive, gdrive, g drive = https://drive.google.com = drive
+google docs, docs, gdocs = https://docs.google.com/document = docs
+google sheets, sheets, gsheets = https://docs.google.com/spreadsheets = sheets
+google slides, slides = https://docs.google.com/presentation = slides
+google forms = https://docs.google.com/forms = forms
+google meet, gmeet, meet = https://meet.google.com = meet
+google calendar = https://calendar.google.com = calendar
+google maps, gmaps = https://www.google.com/maps = maps
+google photos = https://photos.google.com = photos
+google translate = https://translate.google.com = translate
+google keep = https://keep.google.com = keep
+google scholar = https://scholar.google.com = scholar
+google news = https://news.google.com = news
+google colab, colab = https://colab.research.google.com = colab
+gemini, google gemini = https://gemini.google.com = gemini
+youtube music, yt music = https://music.youtube.com = youtube music
+youtube studio, yt studio = https://studio.youtube.com = youtube studio
+# coding and studying
+leetcode, leet code = https://leetcode.com = leetcode
+hackerrank, hacker rank = https://www.hackerrank.com = hackerrank
+geeksforgeeks, geeks for geeks, gfg = https://www.geeksforgeeks.org = geeksforgeeks
+stackoverflow, stack overflow = https://stackoverflow.com = stack overflow
+w3schools, w3 schools = https://www.w3schools.com = w3schools
+codechef, code chef = https://www.codechef.com = codechef
+codeforces, code forces = https://codeforces.com = codeforces
+kaggle = https://www.kaggle.com = kaggle
+hugging face, huggingface = https://huggingface.co = hugging face
+replit = https://replit.com = replit
+overleaf = https://www.overleaf.com = overleaf
+coursera = https://www.coursera.org = coursera
+udemy = https://www.udemy.com = udemy
+nptel = https://nptel.ac.in = nptel
+swayam = https://swayam.gov.in = swayam
+khan academy, khanacademy = https://www.khanacademy.org = khan academy
+quora = https://www.quora.com = quora
+medium = https://medium.com = medium
+# work
+notion = https://www.notion.so = notion
+canva = https://www.canva.com = canva
+figma = https://www.figma.com = figma
+trello = https://trello.com = trello
+dropbox = https://www.dropbox.com = dropbox
+# AI
+claude, claude ai = https://claude.ai = claude
+chatgpt, chat gpt = https://chatgpt.com = chatgpt
+perplexity = https://www.perplexity.ai = perplexity
+deepseek, deep seek = https://chat.deepseek.com = deepseek
+# people, films and music
+whatsapp web = https://web.whatsapp.com = whatsapp
+discord = https://discord.com/app = discord
+pinterest = https://www.pinterest.com = pinterest
+snapchat = https://web.snapchat.com = snapchat
+insta = https://www.instagram.com = instagram
+fb = https://www.facebook.com = facebook
+hotstar, jiohotstar, jio hotstar = https://www.hotstar.com = hotstar
+imdb = https://www.imdb.com = imdb
+# India
+irctc = https://www.irctc.co.in = irctc
+swiggy = https://www.swiggy.com = swiggy
+zomato = https://www.zomato.com = zomato
+myntra = https://www.myntra.com = myntra
+bookmyshow, book my show = https://in.bookmyshow.com = bookmyshow
+cricbuzz = https://www.cricbuzz.com = cricbuzz
+cricinfo, espncricinfo = https://www.espncricinfo.com = cricinfo
+digilocker, digi locker = https://www.digilocker.gov.in = digilocker

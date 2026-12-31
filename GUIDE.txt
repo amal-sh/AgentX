@@ -1,0 +1,63 @@
+AGENT X OPEN
+A local AI model uses Windows for you, one step at a time. You say yes or no to every step, or only to the risky ones.
+No model is included: you connect your own.
+
+START
+1. Install Python 3.12 from python.org, if you don't have it.
+2. Run "Setup.bat" once.
+3. Run "Agent X Open.bat".
+
+CONNECT A MODEL (any one of these)
+- Model file (GGUF): click "Choose file" and pick a .gguf file, for example a Gemma one.
+  Agent X starts it by itself on the graphics card. If the model came in two files, don't pick the "mmproj" one.
+- Ollama: start Ollama and download a model there first (ollama pull NAME). Then choose "Ollama" and click "Connect".
+- LM Studio: load a model, start its local server (Developer tab). Then choose "LM Studio" and click "Connect".
+- Other program: any program on this computer with an OpenAI-style address, for example 127.0.0.1:8080
+If there are more models, pick one from the list at the top right.
+
+Models that follow instructions well (names with "it" or "instruct") work best. A graphics card with 6 GB fits about 4B
+well, and 7-8B if it is a small Q4 file. Set the context length to 8192 or more in Ollama or LM Studio.
+
+USE IT
+Type what you want and press Go. The model sees the names of the buttons, boxes and texts of the window in front, not a
+picture. It can click, type, press keys, open apps, files and websites, and write PowerShell commands.
+It leaves the window you already had open alone. To use that one, say so: "in this window, ..."
+Things to try: what is my ip address / open wikipedia / open calculator and work out 45 times 12 /
+make a folder called test on my desktop / which files in Downloads are the largest
+
+TWO MODES
+- Ask me: it asks before every step. It always starts in this mode.
+- Auto: it does normal steps by itself and asks only before risky ones, such as sending, deleting, paying, installing, commands
+  that change something, or websites you didn't name. You can switch at any time, also in the middle of a request.
+  Try a task in "Ask me" first. In Auto, stay at the computer, and leave the mouse and keyboard alone while it works.
+
+SAFETY - PLEASE READ
+- The model can choose ANY step, and small models make mistakes. Read each question before you say yes. You are the check.
+  Auto can still do something you didn't want: no list of risky steps is complete.
+- Red text means the step is risky, for example it sends something or can't be undone. One yes is enough, so read it first.
+- "It's done already": click this when the request is finished but the model wants to go on.
+- It remembers your last 5 requests, so "close it" or "now open it again" can work. "Forget" clears them.
+- Ctrl+Alt+Q stops everything at once. Ctrl+Alt+Y is yes, Ctrl+Alt+N is no.
+- It never types passwords, codes or card numbers, and never runs as administrator.
+- Try it first with things that don't matter, and keep a copy of important files.
+- Text on a website can try to trick a model. Say no to any step you didn't expect.
+
+PRIVATE
+Everything stays on this computer: only models on this computer can be connected. Websites that you let it open are
+normal websites, of course. The file data-open\runs.jsonl lists your requests, the steps and how they ended, so you can compare
+models. It leaves out what was typed into boxes and what commands printed, but it does hold the commands themselves. Look
+through it before you share it.
+
+SEND US A REPORT (please!)
+1. When a request is finished, say whether it really worked: "Yes, it worked" or "No". You can also skip it.
+2. When you are done testing, click "Report", write a comment if you like, and "Agent X report.txt" opens.
+3. Read it through, delete what you don't want to share, save it, and send it to us. Nothing is ever sent by itself.
+It holds your requests and the commands as they were written, the steps, errors, times, and the Windows version, graphics card
+and model. It leaves out what was typed, answers, window titles, and names of chats and files in lists. It can't know every
+private thing: a name in your own request stays in, for example.
+
+IF SOMETHING DOESN'T WORK
+- "That model didn't start": it is too big or too new. Try a smaller one, or use Ollama or LM Studio.
+- "Windows is missing the Visual C++ Redistributable": get the x64 one from Microsoft's website. Many PCs have it already.
+- Some apps, mostly games, don't tell Windows about their buttons. The model can't see those.
+- It was tested on one Windows 11 laptop with English Windows.
