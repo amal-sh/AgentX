@@ -61,3 +61,5 @@ IF SOMETHING DOESN'T WORK
 - "Windows is missing the Visual C++ Redistributable": get the x64 one from Microsoft's website. Many PCs have it already.
 - Some apps, mostly games, don't tell Windows about their buttons. The model can't see those.
 - It was tested on one Windows 11 laptop with English Windows.
+
+The folder "runner" holds llama.cpp (github.com/ggml-org/llama.cpp), which has the MIT licence.

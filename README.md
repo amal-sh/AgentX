@@ -15,16 +15,14 @@ This is a student project. Small models make mistakes, and no list of risky step
 
 ## Start
 
-You need Windows 11, [Python](https://www.python.org/downloads/) 3.11 or newer, and a local model in [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai).
+You need Windows 11, [Python](https://www.python.org/downloads/) 3.11 or newer, and a local model: a GGUF model file, or one in [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai).
 
 1. Download this repository (green **Code** button, then **Download ZIP**) and unzip it.
 2. Run `Setup.bat` once.
 3. Run `Agent X Open.bat`.
-4. Choose Ollama or LM Studio at the top left and click **Connect**.
+4. Choose **Model file (GGUF)**, Ollama or LM Studio at the top left and click **Connect**.
 
 Models that follow instructions well, of about 4B and up, work best. Set the context length to 8192 or more.
-
-To open GGUF model files directly, put a Windows build of [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server.exe` and its DLL files) in a folder named `runner`.
 
 Things to try: *what is my ip address*, *open wikipedia and search for the moon*, *open paint and choose red*, *close it*.
 
@@ -48,6 +46,7 @@ Things to try: *what is my ip address*, *open wikipedia and search for the moon*
 | `agentx_open/own.py` | The short format for our own small trained model, which isn't included here |
 | `agentx_open/report.py` | Writes a readable report for testers. Nothing is sent |
 | `agentx/` | Small helpers: windows, hotkeys, emergency stop, website names |
+| `runner/` | A ready-made Windows build of [llama.cpp](https://github.com/ggml-org/llama.cpp), which runs GGUF files. It isn't our work: it has the MIT licence, and its OpenMP part has LLVM's. Both are in the folder |
 
 ## Limits
 
