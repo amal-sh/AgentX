@@ -9,6 +9,7 @@ A request with several parts gets one more line first, so the model keeps track:
 """
 from __future__ import annotations
 
+import datetime
 import json
 import re
 
@@ -19,6 +20,13 @@ SYSTEM = "You use Windows 11 for the user. Reply with the one next step."
 BASE, ADDON = ROOT / "offline" / "qwen" / "Qwen3.5-0.8B-Q8_0.gguf", ROOT / "offline" / "trained" / "free-first" / "addon.gguf"
 NAME = "Our trained 0.8B"
 MOST_ITEMS, MOST_TEXT, MOST_WINDOWS, MOST_DONE, MOST_OUTPUT = 70, 300, 6, 10, 500
+
+
+# Three steps that only a model trained with them may use (see training/text_examples.py). The words themselves come afterwards, without the add-on:
+#   write Text editor box: a poem about rain        change Text editor box: make it shorter
+#   read Text editor box: which day is the exam     (the whole text is read, and the answer stands under "Done")
+TEXTS = ("write", "change", "read")
+_PLAIN_BOX = re.compile(r"search|find|address|url|filter|name|title|mail|phone|date|number", re.I)  # a few words are meant here
 
 
 def _plain(text: str) -> str:
@@ -57,14 +65,14 @@ def prompt(goal: str, view: View, done: list[str], before: list[str] = ()) -> st
 
 def answer(step: Step, view: View) -> str:
     first = f"for: {_plain(step.why)}\n" if step.why else ""
-    if step.do in NEEDS_TARGET:
+    if step.do in (*NEEDS_TARGET, *TEXTS):
         label = next(k for k, i in labels(view).items() if i.number == step.target)
-        return f"{first}{step.do} {label}" + (f": {_plain(step.text)}" if step.do == "type" else "")
+        return f"{first}{step.do} {label}" + (f": {_plain(step.text)}" if step.do in ("type", *TEXTS) else "")
     return f"{first}{step.do} {_plain(step.text)}".strip()
 
 
-def grammar(view: View) -> str:
-    """Only steps that are possible now."""
+def grammar(view: View, texts: bool = False) -> str:
+    """Only steps that are possible now. texts: the model has learned the steps in TEXTS."""
     one = lambda words: " | ".join(json.dumps(w, ensure_ascii=False) for w in words)
     every = labels(view)
     boxes = [k for k, i in every.items() if takes_text(i)]
@@ -77,6 +85,13 @@ def grammar(view: View) -> str:
     if boxes:
         ways.append('"type " box ": " words')
         rules.append(f"box ::= {one(boxes)}")
+    long = [k for k, i in every.items() if i.kind == "box" and not _PLAIN_BOX.search(i.name)]
+    if texts and long:
+        ways.append('"write " long ": " words')
+        rules.append(f"long ::= {one(long)}")
+        if full := [k for k in long if every[k].about]:  # only a text that is there can be changed or read
+            ways.append('("change " | "read ") full ": " words')
+            rules.append(f"full ::= {one(full)}")
     if others:
         ways.append('"window " other')
         rules.append(f"other ::= {one(others)}")
@@ -91,12 +106,12 @@ def parse(said: str, view: View) -> Step | None:
     if len(lines) != 1:
         return None
     do, _, rest = lines[0].partition(" ")
-    if do not in KINDS or not (rest or do in ("finished", "stuck")):
+    if do not in (*KINDS, *TEXTS) or not (rest or do in ("finished", "stuck")):
         return None
-    if do in NEEDS_TARGET:
+    if do in (*NEEDS_TARGET, *TEXTS):
         every, text = labels(view), ""
-        if do == "type":  # a name may hold ": " too, so the longest fitting name counts
-            fits = [k for k, i in every.items() if takes_text(i) and rest.startswith(k + ": ")]
+        if do in ("type", *TEXTS):  # a name may hold ": " too, so the longest fitting name counts
+            fits = [k for k, i in every.items() if takes_text(i) and (do == "type" or i.kind == "box") and rest.startswith(k + ": ")]
             if not fits:
                 return None
             rest, text = max(fits, key=len), rest[len(max(fits, key=len)) + 2:]
@@ -117,7 +132,6 @@ _EXAMPLES = [("write a poem about cats", "a poem about cats", "new"), ("write i 
              ("write congratulations team", "congratulations team", "exact"), ("write 60 words on honesty", "60 words on honesty", "new"), ("write a letter came today", "a letter came today", "exact"),
              ("write the history of india", "the history of india", "new"), ("say ok to Anu", "ok", "exact"), ("write a toast for my friend's wedding", "a toast for my friend's wedding", "new")]
 _SURE = 1.0  # how much likelier "new" must be than "exact". High, because changing the person's own words is the worse mistake
-_PLAIN_BOX = re.compile(r"search|find|address|url|filter|name|title|mail|phone|date|number", re.I)  # a few words are meant here
 # The same for changing a text that is there already.
 _CHANGES = [("make it sound sad", "yes"), ("close the file", "no"), ("make the story two lines long", "yes"), ("make it italic", "no"), ("fix the typos", "yes"), ("open calculator", "no"), ("add my phone number at the bottom", "yes"),
             ("save the file", "no"), ("use easier words", "yes"), ("write a story about a cat", "no"), ("change Monday to Friday", "yes"), ("make the letters bigger", "no"), ("make it 100 words", "yes"), ("make the window bigger", "no"),
@@ -126,6 +140,21 @@ _MIXED = [_CHANGES[n] for n in (3, 14, 0, 9, 7, 15, 12, 1, 4, 11, 2, 16, 5, 8, 1
 _ABOUT_WORDS = ("Request: {}\nIs this about rewriting the words of the open text? yes or no", "Request: {}\nWho does this: a writer who edits the wording (yes), or a computer button or command (no)?")
 _SURE_CHANGE = -0.7
 _MORE_TO_DO = re.compile(r"\b(?:and|then|after)\b|[,;]", re.I)
+_LETTER = re.compile(r"^(?:(?!\b(?:about|on|for|of|saying)\b).)*\b(?:letter|e-?mail|application)\b", re.I)  # a letter, but not a poem about a letter
+_LAYOUT = " Put every detail that the request doesn't tell you in square brackets, such as [Your Name], [Your Address] or [Receiver's Name]."
+
+
+def letter_form(email: bool, goal: str) -> str:
+    """The parts of a letter, as a grammar: small models leave parts out. What stands in each part is the model's own."""
+    today = datetime.date.today()
+    name = "line" if re.search(r"\bmy name\b|\bi am [A-Z]|\bi'm [A-Z]|\bfrom [A-Z]", goal) else "gap"  # not told: a gap to fill in, never an invented one
+    home = "line" if re.search(r"\baddress\b|\bi live\b", goal, re.I) else "gap"
+    top = "" if email else rf'{name} "\n" {home} "\n\nDate: {today.day} {today:%B %Y}\n\nTo:\n" line "\n" line "\n\n" '
+    return "\n".join([rf'root ::= {top}"Subject: " line "\n\nDear " line ",\n\n" part ("\n\n" part){{0,2}} "\n\nYours sincerely,\n" {name}',
+                      r'gap ::= "[Your " [A-Z] [A-Za-z ]{2,20} "]"', r"line ::= [^\n<>,.] [^\n<>]{0,100} [^\n<>,. ]", r"part ::= [A-Z] [^\n<>]+ [.!?]"])
+
+
+_LETTER_PARTS = re.compile(r"(.*?^(?:Dear|Respected|Hello|Hi)\b[^\n]*\n+)(.+?)(\n+(?:Yours|Sincerely|Best|Kind|Warm|Regards|With)\b[^\n]*\n.*)", re.S | re.M)
 _SHORTER = re.compile(r"\b(?:short(?:er|en)?|cut (?:it )?down|trim|brief(?:er)?|concise|summar\w+|too long|half)\b", re.I)
 _LONGER = re.compile(r"\b(?:longer|lengthen|expand|more detail\w*|elaborate|too short)\b", re.I)
 WITHOUT_ADDON = {"lora": [{"id": 0, "scale": 0.0}]}
@@ -235,20 +264,30 @@ class Own(Model):
         return best
 
     def _write(self, goal: str, text: str, one_line: bool, stopped) -> str:
-        order = lambda n: f"The request was: {_plain(goal)}\nWrite this text now: {_plain(text)}.{f' Use about {n} words.' if n else ''} Reply with only the text itself."
+        letter, more = not one_line and _LETTER.search(text), {"repeat_penalty": 1.1}
+        if letter:
+            more |= {"grammar": letter_form("mail" in letter[0].lower(), goal), "n_predict": 800}
+        order = lambda n: f"The request was: {_plain(goal)}\nWrite this text now: {_plain(text)}.{f' Use about {n} words.' if n else ''}{_LAYOUT if letter else ''} Reply with only the text itself."
         count = wanted_words(goal, text)
-        return self._drafts(order, count, one_line, stopped, repeat_penalty=1.1) if count else self._say(order(0), 0, one_line, stopped, repeat_penalty=1.1)
+        return self._drafts(order, count, one_line, stopped, **more) if count else self._say(order(0), 0, one_line, stopped, **more)
 
     def _change(self, goal: str, text: str, one_line: bool, stopped) -> str:
         """The text as the request wants it, or "" if the model didn't change anything."""
-        now, goal = len(text.split()), _plain(goal)
+        top, body, end = m.groups() if (m := _LETTER_PARTS.fullmatch(text)) and not one_line else ("", text, "")
+        whole, text, goal = text, body, _plain(goal)  # of a letter, only the message gets shorter or longer
+        now = len(text.split())
         if count := wanted_words(goal, "") or (now // 2 if _SHORTER.search(goal) else now * 3 // 2 if _LONGER.search(goal) else 0):
-            return self._drafts(lambda n: f"{text}\n\nWrite this again in about {n} words. Keep the important facts, such as dates and names. Reply with only the new text.", count, one_line, stopped, keep=text, exact=bool(wanted_words(goal, "")))
+            said = self._drafts(lambda n: f"{text}\n\nWrite this again in about {n} words. Keep the important facts, such as dates and names. Reply with only the new text.", count, one_line, stopped, keep=text, exact=bool(wanted_words(goal, "")))
+            return said and top + said + end
+        if top:  # something else may be about any part of it, so the whole letter is tried first
+            said = self._say(f"Text:\n{whole}\n\nChange this text: {goal}. Keep everything else the same. Reply with only the changed text.", 0, one_line, stopped, whole=True)
+            if said.split() != whole.split() and _LETTER_PARTS.fullmatch(said) and said.count("\n") >= whole.count("\n") - 2:
+                return said
         for draft, order in enumerate((f"Text:\n{text}\n\nChange this text: {goal}. Keep everything else the same. Reply with only the changed text.",
                                        *[f"{text}\n\nWrite this again in other words: {goal}. Reply with only the new text."] * 3)):
             said = self._say(order, max(0, draft - 1), one_line, stopped, whole=True)
             if said and said.split() != text.split():
-                return said
+                return top + said + end
         return ""
 
 

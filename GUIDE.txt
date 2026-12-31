@@ -19,8 +19,8 @@ Models that follow instructions well (names with "it" or "instruct") work best. 
 well, and 7-8B if it is a small Q4 file. Set the context length to 8192 or more in Ollama or LM Studio.
 
 USE IT
-Type what you want and press Go. The model sees the names of the buttons, boxes and texts of the window in front, not a
-picture. It can click, type, press keys, open apps, files and websites, and write PowerShell commands.
+Type what you want and press Go. The model sees the names of the buttons, boxes and texts of the window in front, and a
+picture of it when it needs one (see PICTURES). It can click, type, press keys, open apps, files and websites, and write PowerShell commands.
 It leaves the window you already had open alone. To use that one, say so: "in this window, ..."
 Things to try: what is my ip address / open wikipedia / open calculator and work out 45 times 12 /
 make a folder called test on my desktop / which files in Downloads are the largest
@@ -42,6 +42,14 @@ SAFETY - PLEASE READ
 - Try it first with things that don't matter, and keep a copy of important files.
 - Text on a website can try to trick a model. Say no to any step you didn't expect.
 
+PICTURES
+With Ollama or LM Studio, a model that understands images can also look at a picture of the window. It asks for one when the names
+aren't enough, and gets one by itself in apps that show no names. In LM Studio such a model has the "Vision" mark, and the file with
+"mmproj" in its name must be there too. Agent X asks the program whether the model can see: there is nothing to switch on.
+A click on something without a name always needs your yes, in Auto too. A picture shows only that one window. It goes only to your
+model and is never saved. "Model file" works without pictures.
+Things to try: open a photo and ask "what is in this picture" / open a drawing or video app and ask for a button without a name
+
 PRIVATE
 Everything stays on this computer: only models on this computer can be connected. Websites that you let it open are
 normal websites, of course. The file data-open\runs.jsonl lists your requests, the steps and how they ended, so you can compare
@@ -59,7 +67,7 @@ private thing: a name in your own request stays in, for example.
 IF SOMETHING DOESN'T WORK
 - "That model didn't start": it is too big or too new. Try a smaller one, or use Ollama or LM Studio.
 - "Windows is missing the Visual C++ Redistributable": get the x64 one from Microsoft's website. Many PCs have it already.
-- Some apps, mostly games, don't tell Windows about their buttons. The model can't see those.
+- Some apps, mostly games, don't tell Windows about their buttons. Only a model that understands images can use those.
 - It was tested on one Windows 11 laptop with English Windows.
 
 The folder "runner" holds llama.cpp (github.com/ggml-org/llama.cpp), which has the MIT licence.

@@ -53,7 +53,7 @@ def asks(step: Step, item: Item | None, view: View, goal: str, before: list[tupl
             return "This opens a file, and it may be a program."
     if step.do == "key":
         keys = set(re.split(r"\s*\+\s*", text.lower()))
-        typed = next(((s, i) for s, i in reversed(before) if s.do in ("type", "press", "double_press", "open", "window")), None)
+        typed = next(((s, i) for s, i in reversed(before) if s.do in ("type", "press", "double_press", "point", "open", "window")), None)
         if keys & {"enter", "return"}:
             if len(keys) > 1 or not (typed and typed[0].do == "type" and typed[1] and _SEARCH.search(typed[1].name)) and "calculator" not in place.lower():
                 return "Enter may send or confirm something."

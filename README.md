@@ -30,7 +30,7 @@ Things to try: *what is my ip address*, *open wikipedia and search for the moon*
 
 ## How it works
 
-1. **Look:** it reads the window in front through Windows UI Automation, the same list of buttons, boxes and texts that screen readers use. The model gets no screenshots.
+1. **Look:** it reads the window in front through Windows UI Automation, the same list of buttons, boxes and texts that screen readers use. A model that understands images can also ask for a picture of that window. Pictures are never saved.
 2. **Think:** the model gets the request, that list and what was done so far, and answers with one step, such as `press`, `type`, `key`, `open` or `command`. It can only choose items that are really there.
 3. **Ask:** you approve the step, or Auto does if it isn't risky.
 4. **Do:** the app does it, looks again and tells the model what changed. Up to 25 steps.
@@ -50,6 +50,6 @@ Things to try: *what is my ip address*, *open wikipedia and search for the moon*
 
 ## Limits
 
-- It sees names and texts, not pictures. Games, drawings and apps that hide their buttons don't work.
+- Drawings, games and apps that hide their buttons need a model that understands images, in Ollama or LM Studio. This part is new.
 - Some models say "finished" too early. Check the result.
 - It was tested on one Windows 11 laptop with English Windows.

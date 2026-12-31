@@ -1,4 +1,4 @@
-"""Reads and uses any window through Windows' own list of its parts (UI Automation). No screenshots."""
+"""Reads and uses any window through Windows' own list of its parts (UI Automation). A picture of the window only for a model that asks for it."""
 from __future__ import annotations
 
 import base64
@@ -6,9 +6,11 @@ import ctypes
 import os
 import re
 import secrets
+import struct
 import subprocess
 import threading
 import time
+import zlib
 from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
@@ -35,6 +37,7 @@ _INVOKE, _SELECT, _EXPAND, _TOGGLE, _SCROLL_TO = (10000, "Invoke"), (10010, "Sel
 _RANGE = (10003, "RangeValue")
 _BROWSERS = re.compile(r"chrome|edge|firefox|brave|opera|vivaldi", re.I)
 PAGE_SECONDS = 8  # how long an empty web page may take to appear
+PATIENCE, LESS = 4000, 2000  # milliseconds for a part of a window that doesn't answer. Windows itself waits 20 seconds, at every look
 _SCROLL_BAR = re.compile(r"(?:Line|Page|Column) (?:up|down|left|right)")
 _TITLE_BUTTONS = re.compile(r"(?:Minimi[sz]e|Maximi[sz]e|Restore)(?: \S+)?", re.I)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -97,6 +100,7 @@ def here(goal: str) -> bool:
 
 class Desktop:
     _written = "", ""  # the box with the most text, and that text
+    _slow = _blind = 0  # a window with a part that never answers, and one that can't be drawn
 
     def __init__(self, stopped: Callable[[], bool] = lambda: False, aside: Callable[[bool], None] = lambda away: None, goal: str = "", last: int = 0):
         """aside(True) takes Agent X's own window out of the way of a mouse click, aside(False) brings it back."""
@@ -157,18 +161,23 @@ class Desktop:
         others = [w.title[:60] for w in windows.open_windows() if not self._window or w.hwnd != self._window.hwnd][:12]
         if not self._window:
             return View("", "", [], [], others)
-        before, now, ready, end = None, None, 0.0, time.monotonic() + PAGE_SECONDS
-        web = bool(_BROWSERS.search(" ".join(self._window.names))) and not re.match(r"about:blank|new (?:tab|inprivate|incognito)", self._window.title, re.I)
+        before, now, ready, woken, end = None, None, 0.0, 0.0, time.monotonic() + PAGE_SECONDS
+        slow, web = False, bool(_BROWSERS.search(" ".join(self._window.names))) and not re.match(r"about:blank|new (?:tab|inprivate|incognito)", self._window.title, re.I)
         while True:  # until two looks in a row agree
+            began = time.monotonic()
             try:
                 now = self._read(self._window)
             except Exception:  # still changing
                 now = None
+            slow = time.monotonic() - began > LESS / 1000
             names = now and [(i.name, i.kind) for i in now[0]]
             # Only the browser's own buttons so far. The page's search box comes seconds later, and a model would take the address bar.
-            loading = web and now and not self._page and time.monotonic() < end and not self._stopped()
-            if names is not None and names == before and not loading:
+            loading = web and now and (not self._page or time.monotonic() < woken) and time.monotonic() < end and not self._stopped()
+            if names is not None and (names == before or slow) and not loading:  # slow: a second look would take as long again
                 break
+            if loading and not self._page:
+                self._wake(self._window)
+                woken = time.monotonic() + 2  # a woken page fills up in pieces
             if not loading:
                 ready = ready or time.monotonic()
                 if time.monotonic() - ready > 2.5 or self._stopped():  # something on it keeps changing
@@ -188,9 +197,48 @@ class Desktop:
             parts = {k + 1: parts[n + 1] for k, n in enumerate(order)}
         self._shown = self._window.hwnd, {(i.name, i.kind) for i in items}
         self._parts = parts
-        return View(self._window.title[:120], self._window.names[-1] if self._window.names else "", shown, texts, others, len(items) - len(shown), new, self._written, picture(self._window.hwnd))
+        return View(self._window.title[:120], self._window.names[-1] if self._window.names else "", shown, texts, others, len(items) - len(shown), new, self._written, self._picture(self._window.hwnd), bool(web and now and not self._page))
+
+    def _picture(self, hwnd: int) -> bytes:
+        """The tiny picture, but never waiting for a window that doesn't answer."""
+        got: list[bytes] = []
+        if hwnd != self._blind:
+            one = threading.Thread(target=lambda: got.append(picture(hwnd)), daemon=True)
+            one.start()
+            one.join(2)
+            if one.is_alive():
+                self._blind = hwnd
+        return got[0] if got else b""
+
+    def _wake(self, w: Window) -> None:
+        """Ask Windows what is in the middle of the page. A page that was loaded behind another window stays unreadable until someone asks this. It clicks nothing."""
+        r = wintypes.RECT()
+        windows.user32.GetWindowRect(wintypes.HWND(w.hwnd), ctypes.byref(r))
+        wide, high = r.right - r.left, r.bottom - r.top
+        for x, y in ((2, 2), (1, 2), (3, 2), (2, 3)):  # quarters: Agent X itself may be in front of one of them
+            x, y = r.left + wide * x // 4, r.top + high * y // 4
+            if _window_at(x, y) == w.hwnd:
+                try:
+                    self._ui.ElementFromPoint(self._api.tagPOINT(x, y))
+                except Exception:  # the page is just changing
+                    pass
+                return
 
     def _read(self, w: Window) -> tuple[list[Item], list[str], dict[int, object]]:
+        """What is in the window. Only here the waiting is cut short: a click may really need longer."""
+        usual, began = self._ui.TransactionTimeout, time.monotonic()
+        self._ui.TransactionTimeout = LESS if self._slow == w.hwnd else PATIENCE
+        try:
+            return self._read_all(w)
+        except Exception:
+            self._slow = 0  # perhaps it only needed longer
+            raise
+        finally:
+            self._ui.TransactionTimeout = usual
+            if time.monotonic() - began >= PATIENCE / 1000:
+                self._slow = w.hwnd
+
+    def _read_all(self, w: Window) -> tuple[list[Item], list[str], dict[int, object]]:
         items, texts, parts, seen, room = [], [], {}, set(), MOST_TEXT
         self._written = "", ""
         pages, self._page = [], 0  # where a web page is shown, and how many things with a name are on it
@@ -272,10 +320,12 @@ class Desktop:
         w = self._window
         if not w or not windows.still_there(w):
             raise RuntimeError("that window isn't open any more")
+        if covered():  # the window may still count as the one in front, but no key would reach it
+            raise RuntimeError(COVERED)
         if not windows.is_front(w):
             windows.bring_to_front(w)
             if not windows.wait_for(lambda: windows.is_front(w), 1):
-                raise RuntimeError("the window didn't come to the front" if windows._Foreground() else "the screen saver or the lock screen is on, so nothing can be clicked or typed")
+                raise RuntimeError("the window didn't come to the front" if windows._Foreground() else COVERED)
         return w
 
     def _part(self, item: Item):
@@ -307,6 +357,66 @@ class Desktop:
         w = self._window
         return bool(w and top and windows._pid(top) != os.getpid() and (top == w.hwnd or windows._pid(top) == windows._pid(w.hwnd)))
 
+    def at(self, spot: tuple[float, float], items: list[Item]) -> Item | None:
+        """The item of the list at this place of the picture: the smallest one, as a button can be inside a row. A big one, such as a whole page, is only what lies behind."""
+        where, r = self._place(spot), wintypes.RECT()
+        if not where:
+            return None
+        windows.user32.GetWindowRect(wintypes.HWND(self._window.hwnd), ctypes.byref(r))
+        big = (r.right - r.left) * (r.bottom - r.top) / 12
+        found = []
+        for i in items:
+            try:
+                b = self._parts[i.number].CachedBoundingRectangle
+            except Exception:
+                continue
+            if b.left <= where[0] < b.right and b.top <= where[1] < b.bottom:
+                found.append(((b.right - b.left) * (b.bottom - b.top), i.number, i))
+        return min(found)[2] if found and min(found)[0] < big else None
+
+    def _place(self, share: tuple[float, float] | None) -> tuple[int, int] | None:
+        """A place of the picture on the screen."""
+        r = wintypes.RECT()
+        if not share or not self._window or not windows.user32.GetWindowRect(wintypes.HWND(self._window.hwnd), ctypes.byref(r)):
+            return None
+        return min(r.left + round((r.right - r.left) * share[0]), r.right - 1), min(r.top + round((r.bottom - r.top) * share[1]), r.bottom - 1)
+
+    def shot(self, items: list[Item]) -> bytes:
+        """The window as a picture for the model, with the numbers of the list on it. It is never saved. Other windows are never on it."""
+        marks = []
+        for i in items:
+            try:
+                b = self._parts[i.number].CachedBoundingRectangle
+                marks.append((i.number, b.left, b.top))
+            except Exception:
+                pass
+        return self._photo(marks)
+
+    def _photo(self, marks, around: tuple[float, float] | None = None) -> bytes:
+        if not self._window or self._window.hwnd == self._blind:
+            return b""
+        got: list[bytes] = []
+        one = threading.Thread(target=lambda: got.append(photo(self._window.hwnd, marks, around)), daemon=True)
+        one.start()
+        one.join(5)
+        return got[0] if got else b""
+
+    def piece(self, spot: tuple[float, float]) -> bytes:
+        """The part of the window around this place, to check it before a click."""
+        return self._photo((), spot)
+
+    def _do_point(self, step, item):
+        self._to_front()
+        if not (where := self._place(step.spot)):
+            raise RuntimeError("that place isn't known")
+        self._aside(True)
+        try:
+            time.sleep(0.1)
+            self._hit(*where, "left", 1)
+        finally:
+            self._aside(False)
+        time.sleep(0.7)
+
     def _click(self, p, button: str, times: int) -> None:
         if way := self._way(p, _SCROLL_TO):
             try:
@@ -316,9 +426,12 @@ class Desktop:
                 pass
         box = p.CurrentBoundingRectangle
         x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
-        user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
-        under = user32.WindowFromPoint(wintypes.POINT(x, y))
-        if box.right <= box.left or not under or not self._ours(user32.GetAncestor(wintypes.HWND(under), 2)):
+        if box.right <= box.left:
+            raise RuntimeError("something covers that place")
+        self._hit(x, y, button, times)
+
+    def _hit(self, x: int, y: int, button: str, times: int) -> None:
+        if not self._ours(_window_at(x, y)):
             raise RuntimeError("something covers that place")  # it never clicks another window, above all not Agent X's own
         user32.SetCursorPos(x, y)
         time.sleep(0.1)
@@ -365,11 +478,11 @@ class Desktop:
         if item.kind == "slider":
             return self._set(self._part(item), slider_number(step.text))
         w, p = self._to_front(), self._part(item)
-        p.SetFocus()
-        time.sleep(0.2)
         if p.CurrentIsPassword:
             raise RuntimeError("that is a password box")
-        if not p.CurrentHasKeyboardFocus:
+        p.SetFocus()
+        time.sleep(0.2)
+        if not p.CurrentHasKeyboardFocus or not self._keyboard_in(w, p):  # in some apps, choosing the box brings another window to the front
             self._mouse(p)
             time.sleep(0.2)
         self._no_password()
@@ -377,10 +490,10 @@ class Desktop:
         if replaces(item):
             self._select_all(p)  # so the new text takes the place of the old
         for i, letter in enumerate(step.text.replace("\r\n", "\n")):
-            if i % 10 == 0 and (self._stopped() or not windows.is_front(w)):
+            if i % 10 == 0 and (self._stopped() or not self._keyboard_in(w, p)):
                 if self._stopped():
                     raise Stopped
-                raise RuntimeError("another window came in front while typing")
+                raise RuntimeError(f"another window came in front while typing{who()}")
             if letter == "\n":
                 press_keys([13])
             else:
@@ -394,6 +507,15 @@ class Desktop:
         if old and _letters(now) >= _letters(old) + _letters(step.text) * 0.9:
             raise RuntimeError("the old text is still there too")
         return typed_note(now)
+
+    def _keyboard_in(self, w: Window, p) -> bool:
+        """Whether typing reaches the approved window. A page inside an app can have a window of its own, which Windows then calls the front one: there it must be exactly the approved box."""
+        if windows.is_front(w):
+            return True
+        try:
+            return bool(self._ui.CompareElements(self._ui.GetFocusedElement(), p))
+        except Exception:
+            return False
 
     def _select_all(self, p) -> None:
         for keys in (["ctrl+a"], ["ctrl+home", "ctrl+shift+end"]):  # some older boxes don't know Ctrl+A
@@ -545,6 +667,35 @@ def open_already(text: str, every: list[Window]) -> Window | None:
     return next((w for w in every if name and fits(w)), None)
 
 
+COVERED = "the screen saver or the lock screen is on, so nothing can be clicked or typed"
+
+
+def covered() -> bool:
+    """Whether the screen saver or the lock screen gets the keyboard now. They have a "desktop" of their own in Windows."""
+    user, name = ctypes.WinDLL("user32"), ctypes.create_unicode_buffer(100)
+    user.OpenInputDesktop.restype = ctypes.c_void_p
+    desktop = user.OpenInputDesktop(0, False, 1)
+    if not desktop:
+        return True
+    known = user.GetUserObjectInformationW(ctypes.c_void_p(desktop), 2, name, ctypes.sizeof(name), None)
+    user.CloseDesktop(ctypes.c_void_p(desktop))
+    return bool(known) and name.value.lower() != "default"
+
+
+def _window_at(x: int, y: int) -> int:
+    """The whole window at this place of the screen."""
+    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    under = user32.WindowFromPoint(wintypes.POINT(x, y))
+    return (user32.GetAncestor(wintypes.HWND(under), 2) or 0) if under else 0
+
+
+def who() -> str:
+    """The program in front, for the report. Never the title, which may be private."""
+    front = windows._Foreground()
+    program = Path(windows._exe(windows._pid(front))).stem if front else ""
+    return f" ({program})" if program else ""
+
+
 def typed_note(value: str) -> str:
     """Some apps, such as Telegram, keep the text of a box to themselves. Without this note a model types it again."""
     return "" if value.strip() else "The text was typed. This app doesn't show what is in the box, so don't type it again."
@@ -575,6 +726,61 @@ def picture(hwnd: int, wide: int = 96, high: int = 60) -> bytes:
     finally:
         gdi.SelectObject(big, old[0])
         gdi.DeleteObject(one), gdi.DeleteObject(two), gdi.DeleteDC(big), gdi.DeleteDC(small), user.ReleaseDC(None, screen)
+
+
+def photo(hwnd: int, marks: list[tuple[int, int, int]] = (), around: tuple[float, float] | None = None, most: int = 1280) -> bytes:
+    """The window as a PNG picture, at most this many dots wide or high. marks: (number, left, top) on the screen. around: only a square piece with this place in its middle."""
+    r = wintypes.RECT()
+    user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    for f in (user.GetDC, gdi.CreateCompatibleDC, gdi.CreateCompatibleBitmap, gdi.SelectObject, gdi.CreateFontW, gdi.CreateSolidBrush):
+        f.restype = ctypes.c_void_p
+    if not user.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)) or r.right <= r.left or r.bottom <= r.top:
+        return b""
+    w, h = r.right - r.left, r.bottom - r.top
+    share = min(1.0, most / max(w, h))
+    wide, high = max(1, round(w * share)), max(1, round(h * share))
+    side = max(120, min(w, h) // 4) if around else 0
+    if around:
+        wide = high = 256
+    screen = ctypes.c_void_p(user.GetDC(None))
+    big, small = ctypes.c_void_p(gdi.CreateCompatibleDC(screen)), ctypes.c_void_p(gdi.CreateCompatibleDC(screen))
+    one, two = ctypes.c_void_p(gdi.CreateCompatibleBitmap(screen, w, h)), ctypes.c_void_p(gdi.CreateCompatibleBitmap(screen, wide, high))
+    font, black = ctypes.c_void_p(gdi.CreateFontW(-13, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, "Arial")), ctypes.c_void_p(gdi.CreateSolidBrush(0))
+    old = ctypes.c_void_p(gdi.SelectObject(big, one)), ctypes.c_void_p(gdi.SelectObject(small, two))
+    old_font = ctypes.c_void_p(gdi.SelectObject(small, font))
+    try:
+        if not user.PrintWindow(wintypes.HWND(hwnd), big, 2):  # 2: also what the graphics card draws
+            return b""
+        gdi.SetStretchBltMode(small, 4)
+        if around:
+            gdi.StretchBlt(small, 0, 0, wide, high, big, round(w * around[0]) - side // 2, round(h * around[1]) - side // 2, side, side, 0x00CC0020)
+        else:
+            gdi.StretchBlt(small, 0, 0, wide, high, big, 0, 0, w, h, 0x00CC0020)
+        gdi.SetTextColor(small, 0x0000FFFF), gdi.SetBkMode(small, 1)  # yellow on black
+        for number, left, top in marks:
+            x, y, text = round((left - r.left) * share), round((top - r.top) * share), str(number)
+            x, y = max(0, min(x, wide - 9 * len(text))), max(0, min(y, high - 14))
+            plate = wintypes.RECT(x, y, x + 8 * len(text) + 3, y + 14)
+            user.FillRect(small, ctypes.byref(plate), black)
+            gdi.TextOutW(small, x + 1, y, text, len(text))
+        head = (ctypes.c_uint32 * 10)(40, wide, 2**32 - high, 1 | 32 << 16)  # minus: the first row is the top one
+        dots = ctypes.create_string_buffer(wide * high * 4)
+        gdi.SelectObject(small, old[1])
+        if not gdi.GetDIBits(small, two, 0, high, dots, ctypes.byref(head), 0):
+            return b""
+        return _png(wide, high, dots.raw)
+    finally:
+        gdi.SelectObject(small, old_font), gdi.SelectObject(big, old[0])
+        gdi.DeleteObject(one), gdi.DeleteObject(two), gdi.DeleteObject(font), gdi.DeleteObject(black), gdi.DeleteDC(big), gdi.DeleteDC(small), user.ReleaseDC(None, screen)
+
+
+def _png(wide: int, high: int, dots: bytes) -> bytes:
+    """dots: blue, green, red and an unused byte for every dot, the top row first."""
+    rgb = bytearray(wide * high * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = dots[2::4], dots[1::4], dots[0::4]
+    rows = b"".join(b"\0" + rgb[y * wide * 3:(y + 1) * wide * 3] for y in range(high))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows, 6)) + part(b"IEND", b"")
 
 
 def exact(text: str, apps: dict[str, str]) -> bool:

@@ -16,7 +16,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-VERSION = "2026-12-31 k"
+VERSION = "2026-12-31 m"
 MOST = 60  # requests in one report
 LISTS = ("list item", "cell", "tree item")
 ENDS = {"finished": "the model said it is finished", "stuck": "the model said it can't", "declined": "the person said no", "stopped": "stopped", "problem": "PROBLEM", "too long": "too many steps", "cut off": "NOT RECORDED: Agent X was closed or crashed in the middle"}
@@ -50,6 +50,8 @@ def chosen(step, item, view, seconds: float) -> dict:
         out["letters"] = len(step.text)
     elif step.do in ("command", "open", "key", "scroll", "wait"):
         out["text"] = clean(step.text, 300)
+    elif step.do == "point" and step.spot:  # what it wanted may be a name in a picture, so only where
+        out["text"] = "at {:.0%}, {:.0%}".format(*step.spot)
     return out
 
 
@@ -117,7 +119,7 @@ def make(file: Path, comment: str = "") -> str:
     mark = lambda r: {True: "yes", False: "NO"}.get(worked.get(r.get("id")), "not said" if r["ended"] == "finished" else "not finished")
     out = ["AGENT X OPEN - REPORT", "", "Nothing was sent. Please read this through before you send it, and delete what you don't want to share.",
            "Your requests and the commands are in it as they were written. Left out: what was typed, what commands printed, answers, window titles, and names in lists.", "",
-           f"Version: {VERSION}", *computer(), "", f"Comment: {clean(comment, 2000) or '(none)'}", "", f"Requests: {len(runs)}" + (f", the last {MOST} are below" if len(runs) > MOST else "")]
+           f"Version: {VERSION}", *computer(), "", f"Comment: {clean(comment, 2000) or '(you can write here what went wrong, or what you would like)'}", "", f"Requests: {len(runs)}" + (f", the last {MOST} are below" if len(runs) > MOST else "")]
     for model in dict.fromkeys(r.get("model", "?") for r in runs):
         mine = [r for r in runs if r.get("model", "?") == model]
         times = sorted(e["seconds"] for r in mine for e in r.get("trace", []) if "step" in e)

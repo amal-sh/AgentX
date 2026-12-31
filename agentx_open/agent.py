@@ -1,6 +1,7 @@
 """The loop: look, ask the model for one step, ask the person, do it, look again."""
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
     chosen: list[tuple[str, str, str]] = []
     asked: set[tuple[str, str]] = set()
     used: list[tuple[Step, Item | None]] = []
+    sees, wanted = not learned and getattr(model, "sees", False), False  # pictures
     for _ in range(most * 2):
         if stopped():
             return End("stopped", "", done)
@@ -43,17 +45,33 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
             start = time.monotonic()
             view: View = screen.look()
             note(report.seen(view, time.monotonic() - start))
-            if shown and done and not learned and "FAILED" not in done[-1] and shown[0] in ("press", "double_press", "right_press", "key", "scroll"):
+            if shown and done and not learned and "FAILED" not in done[-1] and shown[0] in ("press", "double_press", "right_press", "point", "key", "scroll"):
                 done[-1] += steps.changed(shown[1], view)
-            if shown and shown[0] not in ("command", "wait"):
+            if shown and shown[0] not in ("command", "wait", "look"):
                 note({"after the step": "no change seen" if "no change" in steps.changed(shown[1], view) else "the window changed"})
-            shown = None
+            shown, picture = None, b""
+            if sees and view.title and (wanted or view.unread or len(view.items) < steps.FEW):
+                picture = screen.shot(view.items)
+                note({"picture": f"{len(picture) // 1024} KB for the model" if picture else "none could be taken"})
+            wanted = False
             start, said = time.monotonic(), ""
             if learned:
                 step = model.choose(goal, view, done, before, stopped)
             else:
-                said = model.ask(steps.messages(goal, view, done, before), steps.schemas(view), stopped)
+                try:
+                    said = model.ask(steps.messages(goal, view, done, before, sees, picture), steps.schemas(view, sees, bool(picture)), stopped)
+                except NoModel as e:
+                    if not picture:
+                        raise
+                    sees, picture = False, b""  # this model program can't use pictures after all, or the picture was too much for it
+                    note({"picture refused": str(e)})
+                    said = model.ask(steps.messages(goal, view, done, before), steps.schemas(view), stopped)
                 step = steps.parse(said)
+                if step and step.do == "point" and sees and view.title and (picture := picture or screen.shot(())):
+                    ask = lambda question: model.ask(*question, stopped)
+                    where = next((s for s in steps.spots(ask(steps.where_is(step.text, picture))) if '"yes"' in ask(steps.is_it(step.text, screen.piece(s))).lower()), None)
+                    hit = screen.at(where, view.items) if where else None
+                    step = Step("press", hit.number, "", step.why) if hit else dataclasses.replace(step, spot=where)  # with a number, its name decides whether it is risky
             took = time.monotonic() - start
         except Stopped:
             return End("stopped", "", done)
@@ -62,6 +80,10 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
         item = next((i for i in view.items if step and i.number == step.target), None)
         note(report.chosen(step, item, view, took) if step else report.not_a_step(said, took))
         fault = ("the answer wasn't one of the possible steps" if not step else
+                 "you can't look at pictures. Use the list" if step.do in steps.SIGHT and not sees else
+                 f"'{step.text[:60]}' wasn't found in the picture" if step.do == "point" and not step.spot else
+                 "you have the picture already. Choose the next step" if step.do == "look" and picture else
+                 "no window is open yet" if step.do == "look" and not view.title else
                  f"there is no item {step.target} in the list" if step.do in steps.NEEDS_TARGET and not item else
                  f"'{item.name}' isn't a box to type in" if step.do == "type" and not steps.takes_text(item) else steps.refusal(step, item))
         if not fault and step.do in ("command", "open", "window") and (step.do, "", step.text) == last:
@@ -105,7 +127,8 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
         if stopped():
             return End("stopped", "", done)
         try:
-            out = screen.use(step, item) or ""
+            wanted = step.do == "look"
+            out = "" if wanted else screen.use(step, item) or ""
         except Stopped:
             return End("stopped", "", done)
         except Exception as e:

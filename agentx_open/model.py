@@ -54,11 +54,12 @@ class Model:
     def __init__(self, address: str, name: str = "", key: str = "", process=None, job=None):
         self.address, self.name, self._key, self._process, self._job = address, name, key, process, job
         self._level = 0  # the strictest answer format that this program understands
+        self._sight: tuple[str | None, bool] = None, False
         atexit.register(self.close)
 
-    def _call(self, path: str, body: dict | None = None, timeout: float = 5) -> dict:
+    def _call(self, path: str, body: dict | None = None, timeout: float = 5, root: str = "") -> dict:
         head = {"Content-Type": "application/json", **({"Authorization": f"Bearer {self._key}"} if self._key else {})}
-        with _direct.open(urllib.request.Request(self.address + path, json.dumps(body).encode() if body else None, head), timeout=timeout) as reply:
+        with _direct.open(urllib.request.Request((root or self.address) + path, json.dumps(body).encode() if body else None, head), timeout=timeout) as reply:
             return json.loads(reply.read())
 
     def names(self) -> list[str]:
@@ -66,6 +67,26 @@ class Model:
             return [m["id"] for m in self._call("/models").get("data") or [] if "embed" not in m["id"].lower()]
         except (OSError, ValueError, KeyError, TypeError):
             raise NoModel("No model program answers there. Is it running?") from None
+
+    @property
+    def sees(self) -> bool:
+        """Whether this model understands pictures, as its own program says. Not sure: no."""
+        if self._sight[0] != self.name:
+            self._sight = self.name, self._can_see()
+        return self._sight[1]
+
+    def _can_see(self) -> bool:
+        root, mine = self.address.removesuffix("/v1"), lambda rows, key: next((r for r in rows or [] if r.get(key) == self.name), {})
+        ways = (lambda: mine(self._call("/api/v1/models", root=root).get("models"), "key")["capabilities"]["vision"],  # LM Studio
+                lambda: mine(self._call("/api/v0/models", root=root).get("data"), "id")["type"] == "vlm",  # an older LM Studio
+                lambda: "vision" in self._call("/api/show", {"model": self.name}, root=root)["capabilities"],  # Ollama
+                lambda: self._call("/props", root=root)["modalities"]["vision"])  # llama.cpp
+        for way in ways:
+            try:
+                return bool(way())
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return False
 
     def ask(self, messages: list[dict], schemas: list[dict], stopped: Callable[[], bool] = lambda: False, seconds: float = 180) -> str:
         return self.wait_for(lambda: self._ask(messages, schemas, seconds), stopped, seconds)
