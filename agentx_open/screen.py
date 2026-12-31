@@ -19,7 +19,9 @@ from agentx.windows import Window
 from .model import Stopped
 from .steps import Item, Step, View, most_useful, newest_first, replaces, slider_number, without_doubles
 
+_TEXT_WAY = (10014, "Text")
 MOST_ITEMS, MOST_TEXT = 80, 1200
+MOST_WRITTEN = 3000  # letters of a text that a model gets whole, for "make it shorter"
 COMMAND_SECONDS = 60
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 _KINDS = {50000: "button", 50002: "switch", 50003: "list", 50004: "box", 50005: "link", 50007: "list item", 50011: "menu item", 50013: "choice", 50015: "slider", 50016: "box",
@@ -45,6 +47,10 @@ _EXTRA = {33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 44}  # keys that need Wind
 def _tidy(name: str | None) -> str:
     """One line, without the invisible signs that web pages put into names."""
     return " ".join(re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]", "", name or "").split())
+
+
+def _letters(text: str) -> int:
+    return len("".join(text.split()))
 
 
 def key_codes(text: str) -> list[int]:
@@ -90,6 +96,8 @@ def here(goal: str) -> bool:
 
 
 class Desktop:
+    _written = "", ""  # the box with the most text, and that text
+
     def __init__(self, stopped: Callable[[], bool] = lambda: False, aside: Callable[[bool], None] = lambda away: None, goal: str = "", last: int = 0):
         """aside(True) takes Agent X's own window out of the way of a mouse click, aside(False) brings it back."""
         import comtypes.client
@@ -180,10 +188,11 @@ class Desktop:
             parts = {k + 1: parts[n + 1] for k, n in enumerate(order)}
         self._shown = self._window.hwnd, {(i.name, i.kind) for i in items}
         self._parts = parts
-        return View(self._window.title[:120], self._window.names[-1] if self._window.names else "", shown, texts, others, len(items) - len(shown), new, picture(self._window.hwnd))
+        return View(self._window.title[:120], self._window.names[-1] if self._window.names else "", shown, texts, others, len(items) - len(shown), new, self._written, picture(self._window.hwnd))
 
     def _read(self, w: Window) -> tuple[list[Item], list[str], dict[int, object]]:
         items, texts, parts, seen, room = [], [], {}, set(), MOST_TEXT
+        self._written = "", ""
         pages, self._page = [], 0  # where a web page is shown, and how many things with a name are on it
         for root in self._roots(w):
             found = self._ui.ElementFromHandle(root).FindAllBuildCache(4, self._test, self._ask)
@@ -224,7 +233,10 @@ class Desktop:
                     name = name or "text box"
                     if type_ == _DOCUMENT and get(_HAS_VALUE) and get(_READONLY):
                         continue  # a page to read, not to write in: its texts are listed by themselves
-                    about = " ".join(str(get(_VALUE_IS) or "").split())[:80] if get(_HAS_VALUE) else ""
+                    held = str(get(_VALUE_IS) or "") if get(_HAS_VALUE) else ""
+                    about = " ".join(held.split())[:80]
+                    if len(self._written[1]) < len(held) <= MOST_WRITTEN and about != name and not re.search(r"search|address|url|filter", name, re.I):
+                        self._written = name[:90], re.sub(r"\r\n?", "\n", held).strip()
                     if about == name:
                         about = ""
                 elif kind == "slider":
@@ -361,9 +373,9 @@ class Desktop:
             self._mouse(p)
             time.sleep(0.2)
         self._no_password()
+        old = self._value(p) if replaces(item) else ""
         if replaces(item):
-            press_keys([17, 65])  # Ctrl+A, so the new text takes the place of the old
-            time.sleep(0.05)
+            self._select_all(p)  # so the new text takes the place of the old
         for i, letter in enumerate(step.text.replace("\r\n", "\n")):
             if i % 10 == 0 and (self._stopped() or not windows.is_front(w)):
                 if self._stopped():
@@ -378,7 +390,31 @@ class Desktop:
                     _send(0, unit, 4), _send(0, unit, 6)
             time.sleep(0.012)
         time.sleep(0.4)
-        return typed_note(self._value(p))
+        now = self._value(p)
+        if old and _letters(now) >= _letters(old) + _letters(step.text) * 0.9:
+            raise RuntimeError("the old text is still there too")
+        return typed_note(now)
+
+    def _select_all(self, p) -> None:
+        for keys in (["ctrl+a"], ["ctrl+home", "ctrl+shift+end"]):  # some older boxes don't know Ctrl+A
+            for k in keys:
+                press_keys(key_codes(k))
+            time.sleep(0.1)
+            sure = self._selected(p)
+            if sure:
+                return
+        if sure is False:
+            raise RuntimeError("the old text can't be selected, so nothing was typed")
+
+    def _selected(self, p) -> bool | None:
+        """Whether all of the box's text is selected. None: the box doesn't tell."""
+        try:
+            chosen = self._way(p, _TEXT_WAY).GetSelection()
+            chosen = "".join(chosen.GetElement(n).GetText(-1) for n in range(chosen.Length))
+        except Exception:
+            return None
+        whole = _letters(self._value(p))
+        return None if not whole else _letters(chosen) >= whole * 0.9
 
     def _set(self, p, wanted: float) -> None:
         found = self._way(p, _RANGE)

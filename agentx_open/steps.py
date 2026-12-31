@@ -66,6 +66,7 @@ class View:
     others: list[str]  # titles of the other open windows
     left_out: int = 0
     new: int = 0  # this many items at the start weren't there before the last step
+    written: tuple[str, str] = ("", "")  # the box with the most text in it, and all of that text. The list shows only its start
     picture: bytes = b""  # a tiny picture of the window, only to notice a change. No model sees it
 
 
@@ -153,6 +154,8 @@ def screen_text(v: View) -> str:
         lines.append(f"({v.left_out} more items aren't shown. Scrolling may show them.)")
     if v.texts:
         lines.append("Text in the window: " + " | ".join(v.texts))
+    if len(v.written[1]) > 80:
+        lines.append(f"All of the text in the box '{v.written[0]}', in case the request is about it:\n{v.written[1]}")
     if v.others:
         lines.append("Other open windows: " + " | ".join(v.others))
     return "\n".join(lines)
