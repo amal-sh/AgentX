@@ -112,6 +112,7 @@ class Desktop:
         self._not_ours = front.hwnd if front and front.hwnd != last else 0
         self._goal = goal
         self._parts: dict[int, object] = {}
+        self._page = 0
         self._shown: tuple[int, set] | None = None  # the window and its items at the last look
         self._apps: dict[str, str] | None = None
 
@@ -148,21 +149,24 @@ class Desktop:
         others = [w.title[:60] for w in windows.open_windows() if not self._window or w.hwnd != self._window.hwnd][:12]
         if not self._window:
             return View("", "", [], [], others)
-        before, now, end = None, None, time.monotonic() + PAGE_SECONDS
+        before, now, ready, end = None, None, 0.0, time.monotonic() + PAGE_SECONDS
         web = bool(_BROWSERS.search(" ".join(self._window.names))) and not re.match(r"about:blank|new (?:tab|inprivate|incognito)", self._window.title, re.I)
-        for turn in range(100):  # until two looks in a row agree
+        while True:  # until two looks in a row agree
             try:
                 now = self._read(self._window)
             except Exception:  # still changing
                 now = None
             names = now and [(i.name, i.kind) for i in now[0]]
-            loading = web and now and not now[1] and len(names) < 20 and time.monotonic() < end and not self._stopped()  # only the browser's own buttons so far
+            # Only the browser's own buttons so far. The page's search box comes seconds later, and a model would take the address bar.
+            loading = web and now and not self._page and time.monotonic() < end and not self._stopped()
             if names is not None and names == before and not loading:
                 break
-            if turn >= 10 and not loading:
-                break
+            if not loading:
+                ready = ready or time.monotonic()
+                if time.monotonic() - ready > 2.5 or self._stopped():  # something on it keeps changing
+                    break
             before = names
-            time.sleep(0.2)
+            time.sleep(0.4 if web else 0.2)  # a page is built up in pieces
         items, texts, parts = now or ([], [], {})
         kept = without_doubles([(i.name, i.kind) for i in items])
         parts = {k + 1: parts[n + 1] for k, n in enumerate(kept)}
@@ -180,6 +184,7 @@ class Desktop:
 
     def _read(self, w: Window) -> tuple[list[Item], list[str], dict[int, object]]:
         items, texts, parts, seen, room = [], [], {}, set(), MOST_TEXT
+        pages, self._page = [], 0  # where a web page is shown, and how many things with a name are on it
         for root in self._roots(w):
             found = self._ui.ElementFromHandle(root).FindAllBuildCache(4, self._test, self._ask)
             edge, row = wintypes.RECT(), None
@@ -191,6 +196,10 @@ class Desktop:
                 box = p.CachedBoundingRectangle
                 if get(_OFFSCREEN) or box.right <= box.left or box.bottom <= box.top:
                     continue
+                if type_ == _DOCUMENT:
+                    pages.append(box)
+                elif name and any(q.left <= box.left and q.top <= box.top and box.right <= q.right + 2 and box.top < q.bottom for q in pages):
+                    self._page += 1
                 if edge.right > edge.left and (box.right <= edge.left or box.left >= edge.right or box.bottom <= edge.top or box.top >= edge.bottom):
                     continue  # scrolled away. Some apps, such as Telegram, don't say so themselves
                 if type_ == _TEXT:
