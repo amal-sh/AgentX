@@ -5,27 +5,31 @@ No model is included: you connect your own.
 START
 1. Install Python 3.12 from python.org, if you don't have it.
 2. Run "Setup.bat" once.
-3. Run "Agent X Open.bat".
+3. Run "Agent X Open.bat". A chat bar appears at the bottom of the screen.
+If you had an older version in this folder, run "Setup.bat" once more: the new window needs it.
 
-CONNECT A MODEL (any one of these)
-- Model file (GGUF): click "Choose file" and pick a .gguf file, for example a Gemma one.
+CONNECT A MODEL
+Open the settings (the button next to the arrow) and choose one of these under "Model":
+- Model file: click "Choose file" and pick a .gguf file, for example a Gemma one.
   Agent X starts it by itself on the graphics card. If the model came in two files, don't pick the "mmproj" one.
-- Ollama: start Ollama and download a model there first (ollama pull NAME). Then choose "Ollama" and click "Connect".
-- LM Studio: load a model, start its local server (Developer tab). Then choose "LM Studio" and click "Connect".
-- Other program: any program on this computer with an OpenAI-style address, for example 127.0.0.1:8080
-If there are more models, pick one from the list at the top right.
+- Ollama: start Ollama and download a model there first (ollama pull NAME). Then choose "Ollama".
+- LM Studio: load a model, start its local server (Developer tab). Then choose "LM Studio".
+- Other app: any program on this computer with an OpenAI-style address, for example 127.0.0.1:8080
+A green dot means it is connected. If there are more models, a second list below it lets you pick one. "Try again" connects again.
 
 Models that follow instructions well (names with "it" or "instruct") work best. A graphics card with 6 GB fits about 4B
 well, and 7-8B if it is a small Q4 file. Set the context length to 8192 or more in Ollama or LM Studio.
 
 USE IT
-Type what you want and press Go. The model sees the names of the buttons, boxes and texts of the window in front, and a
+Type what you want and press Enter or the arrow. The line above it shows the present step, and the question Yes or No. The small
+arrow at its right opens all steps and earlier requests. You can move the bar by dragging that line. The red button stops.
+The model sees the names of the buttons, boxes and texts of the window in front, and a
 picture of it when it needs one (see PICTURES). It can click, type, press keys, open apps, files and websites, and write PowerShell commands.
 It leaves the window you already had open alone. To use that one, say so: "in this window, ..."
 Things to try: what is my ip address / open wikipedia / open calculator and work out 45 times 12 /
 make a folder called test on my desktop / which files in Downloads are the largest
 
-TWO MODES
+TWO MODES (in the settings, "Permission mode")
 - Ask me: it asks before every step. It always starts in this mode.
 - Auto: it does normal steps by itself and asks only before risky ones, such as sending, deleting, paying, installing, commands
   that change something, or websites you didn't name. You can switch at any time, also in the middle of a request.
@@ -35,8 +39,8 @@ SAFETY - PLEASE READ
 - The model can choose ANY step, and small models make mistakes. Read each question before you say yes. You are the check.
   Auto can still do something you didn't want: no list of risky steps is complete.
 - Red text means the step is risky, for example it sends something or can't be undone. One yes is enough, so read it first.
-- "It's done already": click this when the request is finished but the model wants to go on.
-- It remembers your last 5 requests, so "close it" or "now open it again" can work. "Forget" clears them.
+- If the request is finished but the model wants to go on, press the stop button.
+- It remembers your last 5 requests, so "close it" or "now open it again" can work. "Clear memory" in the settings clears them.
 - Ctrl+Alt+Q stops everything at once. Ctrl+Alt+Y is yes, Ctrl+Alt+N is no.
 - It never types passwords, codes or card numbers, and never runs as administrator.
 - Try it first with things that don't matter, and keep a copy of important files.
@@ -58,13 +62,15 @@ through it before you share it.
 
 SEND US A REPORT (please!)
 1. When a request is finished, say whether it really worked: "Yes, it worked" or "No". You can also skip it.
-2. When you are done testing, click "Report", write a comment if you like, and "Agent X report.txt" opens.
-3. Read it through, delete what you don't want to share, save it, and send it to us. Nothing is ever sent by itself.
+2. When you are done testing, open the settings and click "Generate report". "Agent X report.txt" opens.
+3. Read it through, add a comment if you like, delete what you don't want to share, save it, and send it to us. Nothing is ever sent by itself.
 It holds your requests and the commands as they were written, the steps, errors, times, and the Windows version, graphics card
 and model. It leaves out what was typed, answers, window titles, and names of chats and files in lists. It can't know every
 private thing: a name in your own request stays in, for example.
 
 IF SOMETHING DOESN'T WORK
+- To close Agent X: settings, "Close the app". The settings also have three themes.
+- "The window couldn't be opened": it needs Microsoft Edge WebView2 (free, from Microsoft). Windows 11 has it already.
 - "That model didn't start": it is too big or too new. Try a smaller one, or use Ollama or LM Studio.
 - "Windows is missing the Visual C++ Redistributable": get the x64 one from Microsoft's website. Many PCs have it already.
 - Some apps, mostly games, don't tell Windows about their buttons. Only a model that understands images can use those.

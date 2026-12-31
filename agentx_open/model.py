@@ -55,6 +55,7 @@ class Model:
         self.address, self.name, self._key, self._process, self._job = address, name, key, process, job
         self._level = 0  # the strictest answer format that this program understands
         self._sight: tuple[str | None, bool] = None, False
+        self._brief = True
         atexit.register(self.close)
 
     def _call(self, path: str, body: dict | None = None, timeout: float = 5, root: str = "") -> dict:
@@ -88,8 +89,9 @@ class Model:
                 continue
         return False
 
-    def ask(self, messages: list[dict], schemas: list[dict], stopped: Callable[[], bool] = lambda: False, seconds: float = 180) -> str:
-        return self.wait_for(lambda: self._ask(messages, schemas, seconds), stopped, seconds)
+    def ask(self, messages: list[dict], schemas: list[dict], stopped: Callable[[], bool] = lambda: False, seconds: float = 180, quick: bool = False) -> str:
+        """quick: a small question that needs no long thinking first."""
+        return self.wait_for(lambda: self._ask(messages, schemas, seconds, quick), stopped, seconds)
 
     def wait_for(self, question: Callable[[], str], stopped: Callable[[], bool], seconds: float) -> str:
         """The model's answer. It ends early when the emergency stop is pressed."""
@@ -116,10 +118,20 @@ class Model:
             raise NoModel("The model didn't answer. Is it still running?")
         return got[0]
 
-    def _ask(self, messages, schemas, seconds) -> str:
+    def _ask(self, messages, schemas, seconds, quick=False) -> str:
         body = {"model": self.name, "messages": messages, "temperature": 0, "max_tokens": 1500, "stream": False}
         if self._process:  # our own runner can switch long thinking off
             body["chat_template_kwargs"] = {"enable_thinking": False}
+        elif quick and self._brief:
+            try:
+                return self._ask_with({**body, "reasoning_effort": "none"}, schemas, seconds)
+            except urllib.error.HTTPError as e:
+                if e.code not in (400, 422):
+                    raise
+                self._brief = False  # this program or model doesn't know it
+        return self._ask_with(body, schemas, seconds)
+
+    def _ask_with(self, body: dict, schemas, seconds) -> str:
         for level in range(self._level, len(schemas) + 1):  # the last level: no limits at all
             extra = {"response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True, "schema": schemas[level]}}} if level < len(schemas) else {}
             try:

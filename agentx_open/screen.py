@@ -197,7 +197,8 @@ class Desktop:
             parts = {k + 1: parts[n + 1] for k, n in enumerate(order)}
         self._shown = self._window.hwnd, {(i.name, i.kind) for i in items}
         self._parts = parts
-        return View(self._window.title[:120], self._window.names[-1] if self._window.names else "", shown, texts, others, len(items) - len(shown), new, self._written, self._picture(self._window.hwnd), bool(web and now and not self._page))
+        title = windows._string(windows._Text, self._window.hwnd) or self._window.title  # a page gets its title only when it is loaded
+        return View(title[:120], self._window.names[-1] if self._window.names else "", shown, texts, others, len(items) - len(shown), new, self._written, self._picture(self._window.hwnd), bool(web and now and not self._page))
 
     def _picture(self, hwnd: int) -> bytes:
         """The tiny picture, but never waiting for a window that doesn't answer."""

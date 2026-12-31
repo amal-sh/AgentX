@@ -20,7 +20,7 @@ You need Windows 11, [Python](https://www.python.org/downloads/) 3.11 or newer, 
 1. Download this repository (green **Code** button, then **Download ZIP**) and unzip it.
 2. Run `Setup.bat` once.
 3. Run `Agent X Open.bat`.
-4. Choose **Model file (GGUF)**, Ollama or LM Studio at the top left and click **Connect**.
+4. A chat bar appears at the bottom of the screen. Open its settings and choose your model: Ollama, LM Studio or a model file.
 
 Models that follow instructions well, of about 4B and up, work best. Set the context length to 8192 or more.
 
@@ -37,7 +37,7 @@ Things to try: *what is my ip address*, *open wikipedia and search for the moon*
 
 | File | What it does |
 |---|---|
-| `agentx_open/ui.py` | The window |
+| `agentx_open/bar.py`, `bar.html` | The window: a chat bar at the bottom of the screen |
 | `agentx_open/agent.py` | The loop above |
 | `agentx_open/screen.py` | Reads and uses windows, opens things, runs commands |
 | `agentx_open/steps.py` | What the model is told, the kinds of steps, warnings and refusals |

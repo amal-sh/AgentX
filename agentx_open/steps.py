@@ -45,7 +45,7 @@ A page of Windows Settings can be opened directly with open, for example ms-sett
 Do only what the request asks. Never change anything extra, never undo what you did, and never try a second picture, theme, colour or option when one is chosen.
 Dark or light mode: open ms-settings:colors, press 'Choose your mode', then Dark or Light. A theme would change the wallpaper too.
 Finished means done and visible, not only started. Use the fewest steps. After typing in a search or address box, press enter.
-To search on a website, use the page's own search box. The address bar would search on Google.
+To search on a website, use the page's own search box. The address bar would search on Google. Put everything that the request says into the search, such as the price or the year.
 If the browser first asks who is using it, choose the first profile.
 If a step didn't work, try another way. Don't repeat it.
 Only use numbers that are in the list now.
@@ -252,10 +252,14 @@ def looks_different(a: bytes, b: bytes) -> bool:
 
 
 _OPTION = ("list item", "choice", "tree item")
+_ADDRESS = re.compile(r"\baddress\b.*\bbar\b|^address\b|\burl\b", re.I)
 
 
 def second_thought(step: Step, item: Item | None, view: View, chosen: list[tuple[str, str, str]]) -> str:
     """Why this click may be one too many. chosen: (window, kind, name) of the clicks so far. The model is asked once more, and may insist."""
+    if step.do == "type" and item and _ADDRESS.search(item.name) and not re.fullmatch(r"\S+\.\S+|\S+://\S+", step.text.strip()):
+        own = next((i for i in view.items if i.kind == "box" and i.number != item.number and re.search(r"\bsearch\b", i.name, re.I) and not _ADDRESS.search(i.name)), None)
+        return f"'{item.name}' belongs to the browser, so this would leave the page and search on Google. The page's own search box is number {own.number}: '{own.name}'. Choose the other one only if the request wants that" if own else ""
     if step.do != "press" or not item:
         return ""
     here = [(kind, name) for window, kind, name in chosen if window == view.title]

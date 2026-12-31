@@ -35,7 +35,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
     chosen: list[tuple[str, str, str]] = []
     asked: set[tuple[str, str]] = set()
     used: list[tuple[Step, Item | None]] = []
-    sees, wanted = not learned and getattr(model, "sees", False), False  # pictures
+    sees, wanted, height_first = not learned and getattr(model, "sees", False), False, False  # pictures
     for _ in range(most * 2):
         if stopped():
             return End("stopped", "", done)
@@ -46,7 +46,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
             view: View = screen.look()
             note(report.seen(view, time.monotonic() - start))
             if shown and done and not learned and "FAILED" not in done[-1] and shown[0] in ("press", "double_press", "right_press", "point", "key", "scroll"):
-                done[-1] += steps.changed(shown[1], view)
+                done[-1] += steps.changed(shown[1], view) or (" - it worked, the window changed" if shown[0] == "point" else "")  # there, no list shows what happened
             if shown and shown[0] not in ("command", "wait", "look"):
                 note({"after the step": "no change seen" if "no change" in steps.changed(shown[1], view) else "the window changed"})
             shown, picture = None, b""
@@ -68,8 +68,12 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
                     said = model.ask(steps.messages(goal, view, done, before), steps.schemas(view), stopped)
                 step = steps.parse(said)
                 if step and step.do == "point" and sees and view.title and (picture := picture or screen.shot(())):
-                    ask = lambda question: model.ask(*question, stopped)
-                    where = next((s for s in steps.spots(ask(steps.where_is(step.text, picture))) if '"yes"' in ask(steps.is_it(step.text, screen.piece(s))).lower()), None)
+                    ask = lambda question: model.ask(*question, stopped, quick=True)
+                    places = steps.spots(ask(steps.where_is(step.text, picture)))
+                    places = places[::-1] if height_first else places
+                    where = next((s for s in places if '"yes"' in ask(steps.is_it(step.text, screen.piece(s))).lower()), None)
+                    if where and where != places[0]:
+                        height_first = not height_first  # this model, for example Gemma, counts the other way round: next time that is tried first
                     hit = screen.at(where, view.items) if where else None
                     step = Step("press", hit.number, "", step.why) if hit else dataclasses.replace(step, spot=where)  # with a number, its name decides whether it is risky
             took = time.monotonic() - start
@@ -96,8 +100,12 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
                 return End("problem", "The model kept choosing steps that aren't possible.", done)
             done.append(refused(step, item, fault))
             continue
-        if (doubt := steps.second_thought(step, item, view, chosen)) and (view.title, item.name) not in asked:
-            asked.add((view.title, item.name))
+        doubt = steps.second_thought(step, item, view, chosen)
+        if step.do == "point" and used and used[-1][0].do == "point" and used[-1][0].text == step.text and done[-1].endswith("the window changed"):
+            doubt = f"'{step.text[:60]}' was just clicked, and the window changed. If the request is done, choose finished"
+        about = (view.title, item.name if item else step.text)
+        if doubt and about not in asked:
+            asked.add(about)
             note({"asked to think again": report.about(doubt, item)})
             done.append(refused(step, item, doubt))
             continue

@@ -2,8 +2,8 @@
 cd /d "%~dp0"
 echo Setting up Agent X Open. This needs Python 3.11 or newer and the internet, once.
 set "PY="
-for %%V in (3.12 3.13 3.11 3.14) do if not defined PY py -%%V -c "import tkinter" >nul 2>&1 && set "PY=py -%%V"
-if not defined PY python -c "import sys, tkinter; sys.exit(sys.version_info < (3, 11))" >nul 2>&1 && set "PY=python"
+for %%V in (3.12 3.13 3.11 3.14) do if not defined PY py -%%V -c "import venv" >nul 2>&1 && set "PY=py -%%V"
+if not defined PY python -c "import sys, venv; sys.exit(sys.version_info < (3, 11))" >nul 2>&1 && set "PY=python"
 if not defined PY (
   echo.
   echo Python wasn't found. Install Python 3.12 from https://www.python.org/downloads/ and run this again.
