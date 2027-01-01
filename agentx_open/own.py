@@ -13,16 +13,32 @@ import datetime
 import json
 import re
 
+from dataclasses import dataclass
+
 from .model import ROOT, Model, from_file
-from .steps import _CHAT, _ONE_KEY, KINDS, NEEDS_TARGET, Item, Step, View, most_useful, takes_text
+from .steps import _CHAT, _ONE_KEY, KINDS, NEEDS_TARGET, Item, Step, View, most_useful, past, takes_text
 
 SYSTEM = "You use Windows 11 for the user. Reply with the one next step."
-BASE, ADDON = ROOT / "offline" / "qwen" / "Qwen3.5-0.8B-Q8_0.gguf", ROOT / "offline" / "trained" / "free-first" / "addon.gguf"
+BASE, ADDON = ROOT / "offline" / "qwen" / "Qwen3.5-0.8B-Q8_0.gguf", ROOT / "offline" / "trained" / "text-first" / "addon.gguf"
 NAME = "Our trained 0.8B"
 MOST_ITEMS, MOST_TEXT, MOST_WINDOWS, MOST_DONE, MOST_OUTPUT = 70, 300, 6, 10, 500
 
 
-# Three steps that only a model trained with them may use (see training/text_examples.py). The words themselves come afterwards, without the add-on:
+@dataclass(frozen=True)
+class Style:
+    """How much a trained model is shown, and what it has learned to answer."""
+    items: int = MOST_ITEMS
+    about: int = 60  # letters of what a box holds
+    text: int = MOST_TEXT
+    done: int = MOST_DONE
+    output: int = MOST_OUTPUT
+    larger: bool = False  # "so: a short thought" before a step, "ask a question? choice / choice", and the page of an Office window first
+
+
+SMALL, LARGE = Style(), Style(80, 80, 1200, 12, 1200, True)  # the 0.8B, and the 4B (or 2B)
+
+
+# Three steps that it learned for texts (see training/text_examples.py). It chooses them itself. The words themselves come afterwards, without the add-on:
 #   write Text editor box: a poem about rain        change Text editor box: make it shorter
 #   read Text editor box: which day is the exam     (the whole text is read, and the answer stands under "Done")
 TEXTS = ("write", "change", "read")
@@ -34,10 +50,22 @@ def _plain(text: str) -> str:
     return " ".join(text.replace("<|", "< |").split())
 
 
-def labels(view: View) -> dict[str, Item]:
+_FIRST = ("Document", "Name Box", "Formula Bar")
+
+
+def office_first(items: list[Item]) -> list[Item]:
+    """Office lists the page and the cells' boxes after a hundred buttons, where a small model overlooks them."""
+    first: dict[str, Item] = {}
+    for i in items:
+        if i.kind == "box" and i.name in _FIRST:
+            first.setdefault(i.name, i)
+    return [*first.values(), *(i for i in items if not (i.kind == "box" and i.name in first))]
+
+
+def labels(view: View, style: Style = SMALL) -> dict[str, Item]:
     """Every item that is shown, under a name of its own: Start, Start (2). A box has its own names."""
     out: dict[str, Item] = {}
-    for i in most_useful(view.items, MOST_ITEMS):
+    for i in most_useful(office_first(view.items) if style.larger else view.items, style.items):
         name = _plain(i.name) + (" box" if i.kind == "box" and not i.name.lower().endswith("box") else "")
         n = 1
         while (label := name if n == 1 else f"{name} ({n})") in out:
@@ -46,38 +74,39 @@ def labels(view: View) -> dict[str, Item]:
     return out
 
 
-def screen(view: View) -> str:
+def screen(view: View, style: Style = SMALL) -> str:
     lines = [f"Window: {_plain(view.title) or 'none'}" + (f" ({_plain(view.app)})" if view.app and view.app != view.title else "")]
-    for label, i in labels(view).items():
+    for label, i in labels(view, style).items():
         if view.new and i.number in (1, view.new + 1):
             lines.append("New:" if i.number == 1 else "Also:")
-        lines.append(f"- {label}" + (f": {_plain(i.about)[:60]}" if i.about else ""))
-    texts = " | ".join(_plain(t) for t in view.texts)[:MOST_TEXT]
+        lines.append(f"- {label}" + (f": {_plain(i.about)[:style.about]}" if i.about else ""))
+    texts = " | ".join(_plain(t) for t in view.texts)[:style.text]
     return "\n".join([*lines, *([f"Text: {texts}"] if texts else []), *(["Other windows: " + " | ".join(_plain(w)[:60] for w in view.others[:MOST_WINDOWS])] if view.others else [])])
 
 
-def prompt(goal: str, view: View, done: list[str], before: list[str] = ()) -> str:
-    past = "\n".join(f"{n}. {_plain(d)[:MOST_OUTPUT]}" for n, d in list(enumerate(done, 1))[-MOST_DONE:]) or "nothing yet"
+def prompt(goal: str, view: View, done: list[str], before: list[str] = (), style: Style = SMALL) -> str:
+    past = "\n".join(f"{n}. {_plain(d)[:style.output]}" for n, d in list(enumerate(done, 1))[-style.done:]) or "nothing yet"
     earlier = "Earlier requests:\n" + "\n".join(f"- {_plain(b)}" for b in before) + "\n" if before else ""
-    return (f"<|im_start|>system\n{SYSTEM}<|im_end|>\n<|im_start|>user\n{screen(view)}\n{earlier}Done: {past}\nRequest: {_plain(goal)}<|im_end|>\n"
+    return (f"<|im_start|>system\n{SYSTEM}<|im_end|>\n<|im_start|>user\n{screen(view, style)}\n{earlier}Done: {past}\nRequest: {_plain(goal)}<|im_end|>\n"
             "<|im_start|>assistant\n<think>\n\n</think>\n\n")
 
 
-def answer(step: Step, view: View) -> str:
-    first = f"for: {_plain(step.why)}\n" if step.why else ""
+def answer(step: Step, view: View, style: Style = SMALL, first: str = "for") -> str:
+    first = f"{first}: {_plain(step.why)}\n" if step.why else ""
     if step.do in (*NEEDS_TARGET, *TEXTS):
-        label = next(k for k, i in labels(view).items() if i.number == step.target)
+        label = next(k for k, i in labels(view, style).items() if i.number == step.target)
         return f"{first}{step.do} {label}" + (f": {_plain(step.text)}" if step.do in ("type", *TEXTS) else "")
     return f"{first}{step.do} {_plain(step.text)}".strip()
 
 
-def grammar(view: View, texts: bool = False) -> str:
+def grammar(view: View, texts: bool = False, style: Style = SMALL) -> str:
     """Only steps that are possible now. texts: the model has learned the steps in TEXTS."""
     one = lambda words: " | ".join(json.dumps(w, ensure_ascii=False) for w in words)
-    every = labels(view)
+    every = labels(view, style)
     boxes = [k for k, i in every.items() if takes_text(i)]
     others = [_plain(w)[:60] for w in view.others[:MOST_WINDOWS]]
     ways = ['"key " key', '"scroll " ("up" | "down")', '"open " words', '"command " words', '"wait " ("1" | "2" | "5" | "10" | "30")', '("finished" | "stuck") (" " words)?']
+    ways += ['"ask " words'] if style.larger else []
     rules = []
     if every:
         ways.append('("press " | "double_press " | "right_press ") item')
@@ -85,7 +114,7 @@ def grammar(view: View, texts: bool = False) -> str:
     if boxes:
         ways.append('"type " box ": " words')
         rules.append(f"box ::= {one(boxes)}")
-    long = [k for k, i in every.items() if i.kind == "box" and not _PLAIN_BOX.search(i.name)]
+    long = [k for k, i in every.items() if i.kind == "box" and not i.picks and not _PLAIN_BOX.search(i.name)]
     if texts and long:
         ways.append('"write " long ": " words')
         rules.append(f"long ::= {one(long)}")
@@ -96,20 +125,20 @@ def grammar(view: View, texts: bool = False) -> str:
         ways.append('"window " other')
         rules.append(f"other ::= {one(others)}")
     keys = 'key ::= (hold "+")? (hold "+")? ([a-z0-9] | "enter" | "tab" | "esc" | "space" | "backspace" | "delete" | "home" | "end" | "pageup" | "pagedown" | "left" | "right" | "up" | "down" | "f" [1-9] | "f1" [0-2])\nhold ::= "ctrl" | "alt" | "shift" | "win"'
-    return "\n".join(['root ::= ("for: " words "\\n")? step', "step ::= " + " | ".join(ways), *rules, keys, r"words ::= [^\n ] [^\n]*"])
+    return "\n".join(['root ::= (("for: " | "so: ") words "\\n")? step' if style.larger else 'root ::= ("for: " words "\\n")? step', "step ::= " + " | ".join(ways), *rules, keys, r"words ::= [^\n ] [^\n]*"])
 
 
-def parse(said: str, view: View) -> Step | None:
+def parse(said: str, view: View, style: Style = SMALL) -> Step | None:
     """None: not a step that is possible now."""
     lines = [x.strip() for x in re.sub(r"<think>.*?</think>", "", said, flags=re.S).strip().split("\n") if x.strip()]
-    why = lines.pop(0)[4:].strip() if lines and lines[0].startswith("for:") else ""
+    why = lines.pop(0).split(":", 1)[1].strip() if lines and lines[0].startswith(("for:", "so:") if style.larger else "for:") else ""
     if len(lines) != 1:
         return None
     do, _, rest = lines[0].partition(" ")
-    if do not in (*KINDS, *TEXTS) or not (rest or do in ("finished", "stuck")):
+    if do not in (*KINDS, *TEXTS, *(("ask",) if style.larger else ())) or not (rest or do in ("finished", "stuck")):
         return None
     if do in (*NEEDS_TARGET, *TEXTS):
-        every, text = labels(view), ""
+        every, text = labels(view, style), ""
         if do in ("type", *TEXTS):  # a name may hold ": " too, so the longest fitting name counts
             fits = [k for k, i in every.items() if takes_text(i) and (do == "type" or i.kind == "box") and rest.startswith(k + ": ")]
             if not fits:
@@ -125,21 +154,6 @@ def parse(said: str, view: View) -> Step | None:
     return Step(do, 0, rest, why)
 
 
-# Its training only had words to copy. So "write a poem about rain" made it type "a poem about rain". The same model without
-# our add-on can write, so it is asked whether a text is meant word for word, and if not, it writes the text itself.
-_EXAMPLES = [("write a poem about cats", "a poem about cats", "new"), ("write i like cats", "i like cats", "exact"), ("send a sorry message to Anu", "a sorry message", "new"),
-             ("tell Anu sorry i forgot", "sorry i forgot", "exact"), ("write a list of ten animals", "a list of ten animals", "new"), ("type list: cat, dog, cow", "list: cat, dog, cow", "exact"),
-             ("write congratulations team", "congratulations team", "exact"), ("write 60 words on honesty", "60 words on honesty", "new"), ("write a letter came today", "a letter came today", "exact"),
-             ("write the history of india", "the history of india", "new"), ("say ok to Anu", "ok", "exact"), ("write a toast for my friend's wedding", "a toast for my friend's wedding", "new")]
-_SURE = 1.0  # how much likelier "new" must be than "exact". High, because changing the person's own words is the worse mistake
-# The same for changing a text that is there already.
-_CHANGES = [("make it sound sad", "yes"), ("close the file", "no"), ("make the story two lines long", "yes"), ("make it italic", "no"), ("fix the typos", "yes"), ("open calculator", "no"), ("add my phone number at the bottom", "yes"),
-            ("save the file", "no"), ("use easier words", "yes"), ("write a story about a cat", "no"), ("change Monday to Friday", "yes"), ("make the letters bigger", "no"), ("make it 100 words", "yes"), ("make the window bigger", "no"),
-            ("write a recipe for soup in notepad", "no"), ("cut it to three lines", "yes"), ("put the date here", "no"), ("tell it in a scarier way", "yes")]
-_MIXED = [_CHANGES[n] for n in (3, 14, 0, 9, 7, 15, 12, 1, 4, 11, 2, 16, 5, 8, 13, 10, 6, 17)]  # it leans to the answer it saw last, so each question has its own order
-_ABOUT_WORDS = ("Request: {}\nIs this about rewriting the words of the open text? yes or no", "Request: {}\nWho does this: a writer who edits the wording (yes), or a computer button or command (no)?")
-_SURE_CHANGE = -0.7
-_MORE_TO_DO = re.compile(r"\b(?:and|then|after)\b|[,;]", re.I)
 _LETTER = re.compile(r"^(?:(?!\b(?:about|on|for|of|saying)\b).)*\b(?:letter|e-?mail|application)\b", re.I)  # a letter, but not a poem about a letter
 _LAYOUT = " Put every detail that the request doesn't tell you in square brackets, such as [Your Name], [Your Address] or [Receiver's Name]."
 
@@ -169,16 +183,15 @@ def _plain_lines(text: str) -> str:
     return text.replace("<|", "< |")
 
 
-def word_for_word(goal: str, text: str) -> bool:
-    """The person marked the words themselves: in quotes, or after a colon."""
-    text = text.strip().strip("\"'")
-    return len(text.split()) < 2 or bool(re.search(rf"[\"'\u201c\u2018:]\s*{re.escape(text)}", goal, re.I))
-
-
 def without_app(goal: str, app: str) -> str:
     """The request without "in notepad". Otherwise the text is about Notepad too."""
     names = "|".join(re.escape(n) for n in {app, app.split()[-1]} if n) if app.split() else ""
     return " ".join(re.sub(rf"\b(?:open|start|launch|in|into|on|using|with|to)\s+(?:the\s+|a\s+)?(?:{names})\b(?:\s+app)?(?:\s*,?\s*(?:and|then)\b)*", " ", goal, flags=re.I).split()).strip(" ,") or goal if names else goal
+
+
+def whole_text(view: View, item: Item) -> str:
+    """The list shows only the start of a long text."""
+    return view.written[1] if view.written[0] == item.name and view.written[1] else item.about
 
 
 def wanted_words(goal: str, text: str) -> int:
@@ -203,46 +216,25 @@ def is_here() -> bool:
 class Own(Model):
     """The same questions and limits as in training and in the locked test."""
     learned_history = True  # it only knows the past steps as they were written in its examples
-    _changed = ""  # the text it wrote in place of another one
 
     def choose(self, goal: str, view: View, done: list[str], before: list[str], stopped) -> Step | None:
-        in_chat = bool(_CHAT.search(f"{view.title} {view.app}"))  # there, a new line would send it
-        box = next((i for i in view.items if i.kind == "box" and i.name == view.written[0]), None)
-        if box and not done and len(view.written[1].split()) > 4 and not _PLAIN_BOX.search(box.name) and self._rewords(goal, stopped):
-            self._changed = self._change(without_app(goal, view.app), view.written[1], in_chat, stopped)
-            return Step("type", box.number, self._changed) if self._changed else Step("stuck", text="I couldn't change this text")
-        if box and len(done) == 1 and self._changed and view.written[1].split() == self._changed.split() and not _MORE_TO_DO.search(goal):
-            return Step("finished", text="the text is changed")  # the new text is there, and nothing else was asked
-        body = {"prompt": prompt(goal, view, done, before), "grammar": grammar(view), "temperature": 0, "n_predict": 160, "cache_prompt": True, "stop": ["<|im_end|>"]}
+        body = {"prompt": prompt(goal, view, done, before), "grammar": grammar(view, texts=True), "temperature": 0, "n_predict": 160, "cache_prompt": True, "stop": ["<|im_end|>"]}
         step = parse(self.wait_for(lambda: self._call("/completion", body, 60)["content"], stopped, 60), view)
-        label, item = next(((k, i) for k, i in labels(view).items() if step and i.number == step.target), ("", None))
-        if item and step.do == "type" and item.kind == "box" and not _PLAIN_BOX.search(item.name) and not word_for_word(goal, step.text) and self._describes(goal, step.text, stopped):
-            text = self._write(without_app(goal, view.app), step.text, in_chat, stopped)
-            return Step("type", item.number, text or step.text, step.why)
-        if not (item and step.do == "press" and item.kind == "slider" and takes_text(item)):
+        if not step or step.do not in ("write", "change"):
             return step
-        # Its training had no sliders that can be set. It finds the right one, so it is asked one thing more: which number?
-        body |= {"prompt": f"{body['prompt']}type {label}: ", "grammar": 'root ::= "-"? [0-9]+ ("." [0-9]+)?', "n_predict": 8}
-        return Step("type", item.number, self.wait_for(lambda: self._call("/completion", body, 60)["content"], stopped, 60).strip(), step.why)
+        item = next(i for i in view.items if i.number == step.target)
+        in_chat = bool(_CHAT.search(f"{view.title} {view.app}"))  # there, a new line would send it
+        if step.do == "write":
+            text = self._write(without_app(goal, view.app), step.text, in_chat, stopped)
+        elif item.adds:
+            return Step("stuck", text="I can't change this text safely: it is long, or it has tables, pictures or links")
+        else:
+            text = self._change(step.text, whole_text(view, item), in_chat, stopped)
+        return Step("type", step.target, text, step.why, told=past(step, item)) if text else Step("stuck", text=f"I couldn't {step.do} this text")
 
-    def _surer(self, turns: list[tuple[str, str]], question: str, one: str, other: str, stopped) -> float:
-        """How much likelier the answer "one" is than "other", without our add-on."""
-        body = {"prompt": _chat(turns, question), "temperature": 0, "n_predict": 1, "n_probs": 40, **WITHOUT_ADDON}
-        try:
-            likely = json.loads(self.wait_for(lambda: json.dumps(self._call("/completion", body, 60)["completion_probabilities"][0]["top_logprobs"]), stopped, 60))
-        except (KeyError, IndexError, ValueError):
-            return -20.0  # then it stays as it was
-        chance = lambda word: max([p["logprob"] for p in likely if p["token"].strip() and word.startswith(p["token"].strip().lower())], default=-20.0)
-        return chance(one) - chance(other)
-
-    def _describes(self, goal: str, text: str, stopped) -> bool:
-        """Whether this only says what the text should be about."""
-        ask = lambda g, t: f"Request: {g}\nText: {t}\nexact or new?"
-        return self._surer([(ask(g, t), a) for g, t, a in _EXAMPLES], ask(_plain(goal), _plain(text)), "new", "exact", stopped) > _SURE
-
-    def _rewords(self, goal: str, stopped) -> bool:
-        """Whether the words of the open text should change: "make it shorter", but not "make it bold"."""
-        return sum(self._surer([(q.format(g), a) for g, a in shown], q.format(_plain(goal)), "yes", "no", stopped) for q, shown in zip(_ABOUT_WORDS, (_CHANGES, _MIXED))) > _SURE_CHANGE
+    def read(self, question: str, view: View, item: Item, stopped) -> str:
+        """The answer from the whole text."""
+        return self._say(f"Text:\n{whole_text(view, item)}\n\nQuestion: {_plain(question)}\nAnswer only from the text, in one short sentence.", 0, True, stopped)
 
     def _say(self, order: str, draft: int, one_line: bool, stopped, whole: bool = False, **more) -> str:
         body = {"prompt": _chat([], order), "temperature": 0.7 if draft else 0, "seed": draft, "n_predict": 1500 if whole else 450, "stop": ["<|im_end|>"], **more, **WITHOUT_ADDON}

@@ -55,7 +55,7 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
             note(report.seen(view, time.monotonic() - start))
             if shown and done and not learned and "FAILED" not in done[-1] and shown[0] in ("press", "double_press", "right_press", "point", "key", "scroll"):
                 done[-1] += steps.changed(shown[1], view) or (" - it worked, the window changed" if shown[0] == "point" else "")  # there, no list shows what happened
-            if shown and shown[0] not in ("command", "wait", "look"):
+            if shown and shown[0] not in ("command", "wait", "look", "read"):
                 note({"after the step": "no change seen" if "no change" in steps.changed(shown[1], view) else "the window changed"})
             shown, picture = None, b""
             if sees and view.title and (wanted or view.unread or len(view.items) < steps.FEW):
@@ -101,8 +101,8 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
                  "no window is open yet" if step.do == "look" and not view.title else
                  f"there is no item {step.target} in the list" if step.do in steps.NEEDS_TARGET and not item else
                  f"'{item.name}' isn't a box to type in" if step.do == "type" and not steps.takes_text(item) else steps.refusal(step, item))
-        if not fault and step.do in ("command", "open", "window") and (step.do, "", step.text) == last:
-            fault = "this was just tried and it didn't work. Do something else" if broke == last and not learned else f"this was just done: {steps.past(step, None)}. Use its result or do something else"
+        if not fault and step.do in ("command", "open", "window", "read") and (step.do, "", step.text) == last:
+            fault = "this was just tried and it didn't work. Do something else" if broke == last and not learned else f"this was just done: {steps.past(step, item)}. Use its result or do something else"
         if fault:
             wrong += 1
             note({"refused": report.about(fault, item)})
@@ -122,6 +122,17 @@ def run(goal: str, screen, model, approve: Callable[[str, str, str], bool | str]
             continue
         if step.do in ("finished", "stuck"):
             return End(step.do, step.text.strip(), done)
+        if step.do == "read":  # nothing is done on the computer, so nobody is asked
+            tell(f"Reading the text in '{item.name}'.")
+            try:
+                out = model.read(step.text, view, item, stopped)
+            except Stopped:
+                return End("stopped", "", done)
+            except NoModel as e:
+                return End("problem", str(e), done)
+            last, shown = (step.do, "", step.text), (step.do, view)
+            done.append(f"{steps.past(step, item)}\n   output: {out or 'no answer'}")
+            continue
         now = (step.do, item.name if item else "", step.text)
         same = same + 1 if now == last else 1
         last = now

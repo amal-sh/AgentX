@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 NEEDS_TARGET = ("press", "double_press", "right_press", "type")
 NEEDS_TEXT = ("type", "key", "scroll", "open", "window", "command", "finished", "stuck")
@@ -69,6 +69,8 @@ class Item:
     name: str
     kind: str  # button, box, switch, list item, link ...
     about: str = ""  # on, off, chosen, or what a box holds
+    adds: bool = False  # what is typed here is added to the old text. Otherwise it takes its place
+    picks: bool = False  # a box with choices, such as the font: no place for a whole text
 
 
 @dataclass
@@ -140,11 +142,20 @@ def without_doubles(names: list[tuple[str, str]]) -> list[int]:
     return [n for n, (name, kind) in enumerate(names) if not (kind == "list item" and n + 1 < len(names) and names[n + 1][0] == name and names[n + 1][1] in ("button", "switch", "choice"))]
 
 
+MOST_LATE = 20  # boxes that are kept although they come late in the list
+
+
 def most_useful(items: list[Item], most: int) -> list[Item]:
-    """What fits, in the same order. Long lists (chats, files, table cells) give way first: a search or message box must never be cut off."""
+    """What fits, in the same order. Long lists (chats, files, table cells) give way first: a search or message box must never be cut off.
+    Then the last buttons: Word lists its page, and Excel the boxes for its cells, after a hundred of them."""
     rows = [n for n, i in enumerate(items) if i.kind in ("list item", "cell", "tree item")]
     gone = set(rows[max(0, len(rows) - max(0, len(items) - most)):]) if len(items) > most else set()
-    return [i for n, i in enumerate(items) if n not in gone][:most]
+    left = [i for n, i in enumerate(items) if n not in gone]
+    late = [i for i in left[most:] if i.kind == "box"][:MOST_LATE]
+    if not late:
+        return left[:most]
+    buttons = [n for n, i in enumerate(left[:most]) if i.kind != "box"][-len(late):]
+    return [i for n, i in enumerate(left[:most]) if n not in buttons][:most - len(late)] + late
 
 
 def newest_first(items: list[Item], before: set[tuple[str, str]]) -> tuple[list[Item], int]:
@@ -155,7 +166,7 @@ def newest_first(items: list[Item], before: set[tuple[str, str]]) -> tuple[list[
     if not before or not new or len(new) > 40 or len(new) * 2 > len(items):
         return items, 0
     old = [i for i in items if (i.name, i.kind) in before]
-    return [Item(n + 1, i.name, i.kind, i.about) for n, i in enumerate([*new, *old])], len(new)
+    return [replace(i, number=n + 1) for n, i in enumerate([*new, *old])], len(new)
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,7 @@ class Step:
     text: str = ""
     why: str = ""
     spot: tuple[float, float] | None = None  # for point: where the model sees it, as shares of the window's width and height
+    told: str = ""  # how our own model remembers it: "wrote a poem about rain", and not the whole poem
 
 
 def parse(said: str) -> Step | None:
@@ -191,12 +203,15 @@ def parse(said: str) -> Step | None:
     return Step(found["do"], target, text, " ".join(str(found.get("why") or "").split())[:200])
 
 
+GOES_ON = "\n[The text goes on. Only its start is shown here.]"
+
+
 def screen_text(v: View) -> str:
     lines = [f"Window in front: {v.title or 'none yet (use open or command)'}" + (f" ({v.app})" if v.app and v.app != v.title else "")]
     for i in v.items:
         if v.new and i.number in (1, v.new + 1):
             lines.append("New on the screen:" if i.number == 1 else "Also there:")
-        lines.append(f"{i.number}. {i.kind}: {i.name}" + (f" [{i.about}]" if i.about else ""))
+        lines.append(f"{i.number}. {i.kind}: {i.name}" + (f" [{i.about}]" if i.about else "") + (" (typing adds to this text and can't replace it)" if i.adds else ""))
     if v.left_out:
         lines.append(f"({v.left_out} more items aren't shown. Scrolling may show them.)")
     if v.unread:
@@ -204,7 +219,8 @@ def screen_text(v: View) -> str:
     if v.texts:
         lines.append("Text in the window: " + " | ".join(v.texts))
     if len(v.written[1]) > 80:
-        lines.append(f"All of the text in the box '{v.written[0]}', in case the request is about it:\n{v.written[1]}")
+        whole = "The start" if v.written[1].endswith(GOES_ON) else "All"
+        lines.append(f"{whole} of the text in the box '{v.written[0]}', in case the request is about it:\n{v.written[1]}")
     if v.others:
         lines.append("Other open windows: " + " | ".join(v.others))
     return "\n".join(lines)
@@ -332,6 +348,9 @@ def _card_number(text: str) -> bool:
     return False
 
 
+WORD_UNDO = " Bold and other looks of it may be lost. To get it back, press Ctrl+Z several times."
+
+
 def warning(step: Step, item: Item | None, view: View) -> str:
     """The red warning of a risky step. Empty: a normal step."""
     keys = set(re.split(r"\s*\+\s*", step.text.lower().strip())) if step.do == "key" else set()
@@ -348,7 +367,9 @@ def warning(step: Step, item: Item | None, view: View) -> str:
         if "enter" in keys and (chat or any(_SERIOUS.search(i.name) for i in view.items if i.about == "chosen")):
             return "Enter may send a message or confirm something."
     if step.do == "type" and replaces(item) and not re.search(r"search|find|address|url|filter", item.name, re.I):
-        return "This replaces the text that is there now."
+        return "This replaces the text that is there now." + (WORD_UNDO if item.name == "Document" else "")
+    if step.do == "type" and item and item.adds:
+        return "This adds to a text that is already there."
     if step.do == "type" and chat and re.search(r"[\r\n]", step.text):
         return "A new line may send this message."
     if step.do == "open" and _RUNS.search(step.text):
@@ -363,6 +384,8 @@ def plain(step: Step, item: Item | None, view: View) -> str:
     name, where = f"'{item.name}'{_which(item, view)}" if item else "", f"in {view.title or 'Windows'}"
     if step.do == "type" and item.kind == "slider":
         return f"Set {name} to {step.text}, {where}?"
+    if step.do == "type" and item.adds:
+        return f"Add this to {name}, at the place of the cursor, {where}? The old text stays.\n\n{step.text}"
     if step.do == "type":
         old = f", instead of '{item.about}'" if replaces(item) else ""
         return f"Type this into {name}{old}, {where}?\n\n{step.text}"
@@ -386,12 +409,16 @@ def _which(item: Item, view: View) -> str:
 
 
 def replaces(item: Item | None) -> bool:
-    return bool(item and item.kind == "box" and item.about)
+    return bool(item and item.kind == "box" and item.about and not item.adds)
 
 
 def past(step: Step, item: Item | None) -> str:
     """For "Done so far". The model reads this."""
     name = f"'{item.name}'" if item else ""
+    if step.told:
+        return step.told
+    if step.do == "type" and item and item.adds:
+        return f"added '{step.text[:200]}' to {name}. The old text is still there"
     return {"press": f"turned {name} {'off' if item and item.about == 'on' else 'on'}" if item and item.kind == "switch" else f"pressed {name}", "double_press": f"double-pressed {name}", "right_press": f"right-pressed {name}",
             "type": f"typed '{step.text[:200]}' into {name}", "write": f"wrote into {name}: {step.text[:200]}", "change": f"changed the text in {name}: {step.text[:200]}", "read": f"read the text in {name}: {step.text[:200]}", "key": f"pressed the key {step.text}", "scroll": f"scrolled {step.text}", "open": f"opened {step.text}", "window": f"switched to {step.text}",
-            "command": f"ran: {step.text[:400]}", "wait": "waited", "look": "looked at a picture of the window", "point": f"clicked in the picture on {step.text[:100]}"}[step.do]
+            "command": f"ran: {step.text[:400]}", "ask": f"asked the person: {step.text[:300]}", "wait": "waited", "look": "looked at a picture of the window", "point": f"clicked in the picture on {step.text[:100]}"}[step.do]

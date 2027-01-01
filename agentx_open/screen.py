@@ -13,6 +13,7 @@ import time
 import uuid
 import zlib
 from ctypes import wintypes
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -20,7 +21,7 @@ from agentx import windows
 from agentx.windows import Window
 
 from .model import Stopped
-from .steps import Item, Step, View, most_useful, newest_first, replaces, slider_number, without_doubles
+from .steps import GOES_ON, Item, Step, View, most_useful, newest_first, replaces, slider_number, without_doubles
 
 _TEXT_WAY = (10014, "Text")
 MOST_ITEMS, MOST_TEXT = 80, 1200
@@ -30,6 +31,8 @@ POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "W
 _KINDS = {50000: "button", 50002: "switch", 50003: "list", 50004: "box", 50005: "link", 50007: "list item", 50011: "menu item", 50013: "choice", 50015: "slider", 50016: "box",
           50019: "tab", 50024: "tree item", 50029: "cell", 50030: "box", 50031: "button", 50035: "column"}
 _TEXT, _DOCUMENT = 50020, 50030
+_CHOICES = 50003
+_MORE_THAN_TEXT = (50005, 50006, 50036)  # a link, a picture, a table
 _NAME, _TYPE, _BOX, _ENABLED, _PASSWORD, _OFFSCREEN, _FOCUS = 30005, 30003, 30001, 30010, 30019, 30022, 30008
 _VALUE_IS, _READONLY, _TOGGLE_IS, _SELECTED = 30045, 30046, 30086, 30079
 _HAS_TOGGLE, _HAS_SELECT, _HAS_VALUE = 30041, 30036, 30043
@@ -37,6 +40,7 @@ _HAS_RANGE, _RANGE_IS, _RANGE_FIXED, _LEAST, _MOST = 30033, 30047, 30048, 30049,
 _INVOKE, _SELECT, _EXPAND, _TOGGLE, _SCROLL_TO = (10000, "Invoke"), (10010, "SelectionItem"), (10005, "ExpandCollapse"), (10015, "Toggle"), (10017, "ScrollItem")
 _RANGE = (10003, "RangeValue")
 _BROWSERS = re.compile(r"chrome|edge|firefox|brave|opera|vivaldi", re.I)
+_NO_ANSWER = -2146233083  # Windows' own sign for "it took too long"
 PAGE_SECONDS = 8  # how long an empty web page may take to appear
 PATIENCE, LESS = 4000, 2000  # milliseconds for a part of a window that doesn't answer. Windows itself waits 20 seconds, at every look
 _SCROLL_BAR = re.compile(r"(?:Line|Page|Column) (?:up|down|left|right)")
@@ -51,6 +55,19 @@ _EXTRA = {33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 44}  # keys that need Wind
 def _tidy(name: str | None) -> str:
     """One line, without the invisible signs that web pages put into names."""
     return " ".join(re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]", "", name or "").split())
+
+
+def page_name(name: str, kind: int, names: tuple[str, ...]) -> str:
+    """Word shows its page twice: "Document1", and "Page 1 content", which takes no text. Only the first stays, with a name that says what it is."""
+    if "winword" not in " ".join(names).lower():
+        return name
+    return "Document" if kind == _DOCUMENT else "" if re.fullmatch(r"Page \d+ content", name) else name
+
+
+def page_text(text: str) -> str:
+    """Word marks the end of a table cell, a new page and a picture with signs of its own."""
+    text = re.sub(r"\x07+", " | ", text.replace("\x0b", "\n").replace("\x0c", "\n").replace("\ufffc", ""))
+    return re.sub(r"\r\n?", "\n", text).strip()
 
 
 def _letters(text: str) -> int:
@@ -188,8 +205,10 @@ class Desktop:
             time.sleep(0.4 if web else 0.2)  # a page is built up in pieces
         items, texts, parts = now or ([], [], {})
         kept = without_doubles([(i.name, i.kind) for i in items])
+        if "winword" in " ".join(self._window.names).lower():
+            kept.sort(key=lambda n: (items[n].name, items[n].kind) != ("Document", "box"))  # the page first: small models take the first box that they see
         parts = {k + 1: parts[n + 1] for k, n in enumerate(kept)}
-        items = every = [Item(k + 1, items[n].name, items[n].kind, items[n].about) for k, n in enumerate(kept)]
+        items = every = [replace(items[n], number=k + 1) for k, n in enumerate(kept)]
         same = self._shown and self._shown[0] == self._window.hwnd
         items, new = newest_first(items, self._shown[1] if same else set())
         shown = most_useful(items, MOST_ITEMS)
@@ -244,6 +263,7 @@ class Desktop:
     def _read_all(self, w: Window) -> tuple[list[Item], list[str], dict[int, object]]:
         items, texts, parts, seen, room = [], [], {}, set(), MOST_TEXT
         self._written = "", ""
+        choices: set[str] = set()  # names of the boxes with choices
         pages, self._page = [], 0  # where a web page is shown, and how many things with a name are on it
         for root in self._roots(w):
             found = self._ui.ElementFromHandle(root).FindAllBuildCache(4, self._test, self._ask)
@@ -268,7 +288,7 @@ class Desktop:
                         texts.append(name[:room])
                         room -= len(name)
                     continue
-                kind, about = _KINDS[type_], ""
+                kind, about, adds = _KINDS[type_], "", False
                 if not get(_ENABLED) or get(_PASSWORD) or (type_ == 50000 and (_TITLE_BUTTONS.fullmatch(name) or _SCROLL_BAR.fullmatch(name))) or (type_ == 50011 and name == "System"):
                     continue
                 if kind == "list" and get(_HAS_VALUE) and not get(_READONLY):
@@ -281,12 +301,16 @@ class Desktop:
                         room -= len(texts[-1])
                     continue
                 if kind == "box":
+                    if name and not (name := page_name(name, type_, w.names)):
+                        continue
                     name = name or "text box"
                     if type_ == _DOCUMENT and get(_HAS_VALUE) and get(_READONLY):
                         continue  # a page to read, not to write in: its texts are listed by themselves
                     held = str(get(_VALUE_IS) or "") if get(_HAS_VALUE) else ""
+                    if name == "Document" and type_ == _DOCUMENT:
+                        held, adds = self._page_text(p)
                     about = " ".join(held.split())[:80]
-                    if len(self._written[1]) < len(held) <= MOST_WRITTEN and about != name and not re.search(r"search|address|url|filter", name, re.I):
+                    if len(self._written[1]) < len(held) <= MOST_WRITTEN + len(GOES_ON) and about != name and not re.search(r"search|address|url|filter", name, re.I):
                         self._written = name[:90], re.sub(r"\r\n?", "\n", held).strip()
                     if about == name:
                         about = ""
@@ -309,10 +333,32 @@ class Desktop:
                     continue
                 seen.add(key)
                 number = len(items) + 1
-                items.append(Item(number, name[:90], kind, about))
+                if kind == "box" and type_ == _CHOICES:
+                    choices.add(name)
+                items.append(Item(number, name[:90], kind, about, adds, kind == "box" and name in choices))  # the box inside it has the same name
                 parts[number] = p
         shown = {i.name for i in items}
         return items, [t for t in texts if t not in shown], parts
+
+    def _page_text(self, p) -> tuple[str, bool]:
+        """The text on Word's page. True: it must not be replaced, because a part of it would be lost: it is long, or it has tables, pictures or links."""
+        try:
+            text = self._way(p, _TEXT_WAY).DocumentRange.GetText(MOST_WRITTEN + 1)
+        except Exception:
+            return "", True  # unknown, so nothing is replaced
+        long, text = len(text) > MOST_WRITTEN, page_text(text[:MOST_WRITTEN])
+        if long:
+            return text + GOES_ON, True
+        if not text:
+            return "", False
+        test = None
+        for kind in _MORE_THAN_TEXT:
+            one = self._ui.CreatePropertyCondition(_TYPE, kind)
+            test = self._ui.CreateOrCondition(test, one) if test else one
+        try:
+            return text, bool(p.FindFirst(4, test))
+        except Exception:
+            return text, True
 
     # --- doing ---
 
@@ -335,12 +381,28 @@ class Desktop:
         """The part that was approved, if it is still the same."""
         p = self._parts.get(item.number)
         try:
-            same = p is not None and (_tidy(p.CurrentName)[:90] or "text box") == item.name and p.CurrentIsEnabled
+            same = p is not None and item.name in ((real := _tidy(p.CurrentName)[:90] or "text box"), page_name(real, p.CurrentControlType, self._window.names if self._window else ())) and p.CurrentIsEnabled
         except Exception:
             same = False
         if not same:
             raise RuntimeError(f"'{item.name}' isn't there any more")
         return p
+
+    def _dialog(self) -> bool:
+        """A window that belongs to another one, such as Find and Replace."""
+        return bool(self._window and user32.GetWindow(wintypes.HWND(self._window.hwnd), 4))
+
+    def _without_waiting(self, press: Callable[[], None]) -> None:
+        """A program that opens a message answers only when the message is closed. The button was pressed all the same."""
+        usual = self._ui.TransactionTimeout
+        self._ui.TransactionTimeout = PATIENCE
+        try:
+            press()
+        except Exception as e:
+            if getattr(e, "hresult", 0) != _NO_ANSWER:
+                raise
+        finally:
+            self._ui.TransactionTimeout = usual
 
     def _way(self, p, way):
         found = p.GetCurrentPattern(way[0])
@@ -460,7 +522,10 @@ class Desktop:
     def _do_press(self, step, item):
         p = self._part(item)
         ways = [(_TOGGLE, "Toggle"), (_INVOKE, "Invoke"), (_SELECT, "Select"), (_EXPAND, "Expand")]
-        if item.kind in ("list item", "tree item", "cell"):  # a real click selects a file but opens a chat. Windows' own "Select" and "Invoke" do only one of them
+        row = item.kind in ("list item", "tree item", "cell")
+        # A real click selects a file but opens a chat. Windows' own "Select" and "Invoke" do only one of them.
+        # And when a button of a dialog opens a message, "Invoke" waits until the message is closed, and nobody can read it until then.
+        if row or item.kind == "button" and self._dialog():
             try:
                 self._mouse(p)
                 time.sleep(0.7)
@@ -468,7 +533,8 @@ class Desktop:
             except Stopped:
                 raise
             except Exception:  # covered or partly scrolled away
-                ways[1], ways[2] = ways[2], ways[1]
+                if row:
+                    ways[1], ways[2] = ways[2], ways[1]
         for way, act in ways:
             if item.kind == "switch" and way is not _TOGGLE:
                 continue
@@ -476,7 +542,7 @@ class Desktop:
                 if way is _EXPAND and found.CurrentExpandCollapseState == 1:
                     found.Collapse()
                 else:
-                    getattr(found, act)()
+                    self._without_waiting(getattr(found, act))
                 break
         else:
             self._mouse(p)
@@ -502,6 +568,9 @@ class Desktop:
             self._mouse(p)
             time.sleep(0.2)
         self._no_password()
+        word = item.name == "Document" and p.CurrentControlType == _DOCUMENT
+        if word and not item.adds and self._page_text(p)[1]:
+            raise RuntimeError("the text on the page is longer now, or it has tables, pictures or links, so nothing was replaced")
         old = self._value(p) if replaces(item) else ""
         if replaces(item):
             self._select_all(p)  # so the new text takes the place of the old
@@ -566,10 +635,11 @@ class Desktop:
         if abs(found.CurrentValue - wanted) > max((most - least) / 50, found.CurrentSmallChange or 0):
             raise RuntimeError(f"the slider is at {found.CurrentValue:.6g} now, not at {wanted:.6g}")
 
-    @staticmethod
-    def _value(p) -> str:
+    def _value(self, p) -> str:
         try:
-            return str(p.GetCurrentPropertyValue(_VALUE_IS) or "")
+            if value := str(p.GetCurrentPropertyValue(_VALUE_IS) or ""):
+                return value
+            return page_text(self._way(p, _TEXT_WAY).DocumentRange.GetText(MOST_WRITTEN * 2)) if p.CurrentControlType == _DOCUMENT else ""
         except Exception:
             return ""
 
